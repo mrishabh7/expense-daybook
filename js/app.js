@@ -1,0 +1,1102 @@
+import { parseLedger, diffRows, markNew } from "./csv.js"
+import { loadLedger, saveLedger, clearLedger } from "./store.js"
+import { summarize, byBank, monthsIn, sortedDesc, groupByDay } from "./stats.js"
+import {
+  formatINR,
+  inrParts,
+  formatDay,
+  formatLong,
+  formatMonth,
+  formatMonthName,
+  formatWhen,
+  accountLabel,
+} from "./format.js"
+import { sampleCsv } from "./sample.js"
+
+const COLORS = {
+  groceries: "#2f9e64",
+  transportation: "#3b82c4",
+  "dining out": "#e08a2c",
+  healthcare: "#d4536a",
+  "child's education": "#6d74d8",
+  "investments mf": "#6f8f4e",
+  "investments nps": "#6f8f4e",
+  rent: "#c46a45",
+  "house maintenance": "#8a8178",
+  shopping: "#a06ad4",
+  "entertainment/movies": "#d45d8c",
+  electricity: "#d4a017",
+}
+const PALETTE = ["#2f9e64", "#3b82c4", "#e08a2c", "#d4536a", "#6d74d8", "#c46a45", "#8a8178", "#a06ad4", "#d45d8c", "#d4a017", "#6f8f4e"]
+
+const state = {
+  tab: "home",
+  month: "all",
+  mode: "spending",
+  kind: "all",
+  q: "",
+  category: null,
+  bank: null,
+  sheet: null,
+  detailId: null,
+  confirm: null,
+  ledger: null,
+  pending: null,
+  newIds: new Set(),
+  limit: 200,
+  installHidden: false,
+  drag: false,
+  busy: false,
+}
+
+const fileInput = document.getElementById("file")
+
+init()
+
+async function init() {
+  const saved = await loadLedger()
+  if (ledgerUsable(saved)) {
+    state.ledger = { ...saved, source: "file", skipped: saved.skipped || [], skippedCount: saved.skippedCount || 0 }
+  } else if (prefGet("daybook-cleared") === "1") {
+    state.ledger = blankLedger()
+  } else {
+    state.ledger = sampleLedger()
+  }
+  const mode = prefGet("daybook-mode")
+  if (mode === "all" || mode === "spending") state.mode = mode
+  state.installHidden = prefGet("daybook-install-hide") === "1"
+  const months = monthsIn(state.ledger.rows)
+  state.month = months.at(-1) || "all"
+  bind()
+  render()
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register(new URL("../sw.js", import.meta.url)).catch(() => {})
+  }
+}
+
+function ledgerUsable(saved) {
+  return Boolean(
+    saved &&
+      Array.isArray(saved.rows) &&
+      saved.rows.length &&
+      saved.rows.every((row) => typeof row.paise === "number" && typeof row.date === "string" && row.sig),
+  )
+}
+
+function sampleLedger() {
+  const parsed = parseLedger(sampleCsv(new Date()))
+  if (!parsed.ok) return blankLedger()
+  return { source: "sample", fileName: "", importedAt: 0, rows: parsed.rows, skipped: [], skippedCount: 0 }
+}
+
+function blankLedger() {
+  return { source: "empty", fileName: "", importedAt: 0, rows: [], skipped: [], skippedCount: 0 }
+}
+
+function bind() {
+  document.body.addEventListener("click", onClick)
+  document.body.addEventListener("input", onInput)
+  document.body.addEventListener("keydown", onKey)
+  fileInput.addEventListener("change", () => {
+    const file = fileInput.files?.[0]
+    if (file) readFile(file)
+  })
+  let dragDepth = 0
+  document.addEventListener("dragenter", (event) => {
+    if (!hasFiles(event)) return
+    dragDepth += 1
+    event.preventDefault()
+    setDrag(true)
+  })
+  document.addEventListener("dragover", (event) => {
+    if (!hasFiles(event)) return
+    event.preventDefault()
+  })
+  document.addEventListener("dragleave", () => {
+    dragDepth = Math.max(0, dragDepth - 1)
+    if (dragDepth === 0) setDrag(false)
+  })
+  document.addEventListener("drop", (event) => {
+    if (!hasFiles(event)) return
+    event.preventDefault()
+    dragDepth = 0
+    setDrag(false)
+    const file = event.dataTransfer.files?.[0]
+    if (file) readFile(file)
+  })
+}
+
+function hasFiles(event) {
+  return [...(event.dataTransfer?.types || [])].includes("Files")
+}
+
+function setDrag(on) {
+  if (state.drag === on) return
+  state.drag = on
+  render({ keepScroll: true, keepFocus: true })
+}
+
+function onKey(event) {
+  if (event.key !== "Escape") return
+  if (state.confirm || state.sheet || state.pending) closeSheet()
+}
+
+function onInput(event) {
+  if (event.target.id !== "q") return
+  state.q = event.target.value
+  state.limit = 200
+  render({ keepScroll: true, keepFocus: true })
+}
+
+function onClick(event) {
+  const button = event.target.closest("[data-act]")
+  if (!button || state.busy) return
+  const act = button.dataset.act
+  if (act === "noop") return
+  switch (act) {
+    case "close":
+      closeSheet()
+      break
+    case "tab":
+      state.tab = button.dataset.tab
+      state.sheet = null
+      render()
+      break
+    case "update":
+      state.sheet = "import"
+      state.confirm = null
+      render({ keepScroll: true })
+      break
+    case "ledger":
+      state.sheet = "ledger"
+      state.confirm = null
+      render({ keepScroll: true })
+      break
+    case "pick":
+      fileInput.click()
+      break
+    case "paste":
+      ingest(document.getElementById("paste-box")?.value || "", "Pasted CSV")
+      break
+    case "mode":
+      state.mode = button.dataset.mode
+      prefSet("daybook-mode", state.mode)
+      render({ keepScroll: true })
+      break
+    case "kind":
+      state.kind = button.dataset.kind
+      state.limit = 200
+      render({ keepScroll: true })
+      break
+    case "month-prev":
+      shiftMonth(-1)
+      break
+    case "month-next":
+      shiftMonth(1)
+      break
+    case "month-all":
+      toggleAllMonths()
+      break
+    case "category":
+      state.category = button.dataset.key
+      state.bank = null
+      state.kind = "all"
+      state.tab = "activity"
+      state.q = ""
+      state.limit = 200
+      render()
+      break
+    case "bank":
+      state.bank = button.dataset.bank
+      state.category = null
+      state.kind = "all"
+      state.tab = "activity"
+      state.q = ""
+      state.limit = 200
+      render()
+      break
+    case "clear-filters":
+      clearFilters()
+      state.q = ""
+      state.kind = "all"
+      render()
+      break
+    case "txn":
+      state.detailId = button.dataset.id
+      state.sheet = "detail"
+      render({ keepScroll: true })
+      break
+    case "more":
+      state.limit += 200
+      render({ keepScroll: true })
+      break
+    case "see-all":
+      state.tab = "activity"
+      render()
+      break
+    case "confirm-replace":
+      if (state.pending) {
+        const pending = state.pending
+        state.pending = null
+        commit(pending.rows, pending.fileName, pending.diff, pending.skipped)
+      }
+      break
+    case "cancel-pending":
+      state.pending = null
+      render({ keepScroll: true })
+      break
+    case "ask-clear":
+      state.confirm = "clear"
+      render({ keepScroll: true })
+      break
+    case "do-clear":
+      doClear()
+      break
+    case "cancel-clear":
+      state.confirm = null
+      render({ keepScroll: true })
+      break
+    case "show-sample":
+      state.ledger = sampleLedger()
+      state.month = monthsIn(state.ledger.rows).at(-1) || "all"
+      clearFilters()
+      state.sheet = null
+      state.tab = "home"
+      render()
+      break
+    case "hide-install":
+      state.installHidden = true
+      prefSet("daybook-install-hide", "1")
+      render({ keepScroll: true })
+      break
+    default:
+      break
+  }
+}
+
+function closeSheet() {
+  state.sheet = null
+  state.confirm = null
+  state.pending = null
+  render({ keepScroll: true })
+}
+
+function shiftMonth(dir) {
+  const months = monthsIn(state.ledger.rows)
+  if (!months.length || state.month === "all") return
+  const next = months.indexOf(state.month) + dir
+  if (next < 0 || next >= months.length) return
+  state.month = months[next]
+  clearFilters()
+  render()
+}
+
+function toggleAllMonths() {
+  const months = monthsIn(state.ledger.rows)
+  if (months.length < 2) return
+  state.month = state.month === "all" ? months.at(-1) : "all"
+  clearFilters()
+  render()
+}
+
+function clearFilters() {
+  state.category = null
+  state.bank = null
+  state.limit = 200
+}
+
+async function readFile(file) {
+  state.busy = true
+  try {
+    const text = await file.text()
+    await ingest(text, file.name)
+  } catch {
+    toast("Couldn't read that file.")
+  } finally {
+    state.busy = false
+    fileInput.value = ""
+  }
+}
+
+async function ingest(text, fileName) {
+  const parsed = parseLedger(text)
+  if (!parsed.ok) {
+    toast(parsed.error)
+    return
+  }
+  if (!parsed.rows.length) {
+    toast("No transactions in that file. The ledger was left as-is.")
+    return
+  }
+  const prev = state.ledger?.source === "file" ? state.ledger.rows : []
+  const diff = diffRows(prev, parsed.rows)
+  if (prev.length && parsed.rows.length < prev.length && diff.removed > 0) {
+    state.pending = { rows: parsed.rows, fileName, diff, skipped: parsed.skipped }
+    state.sheet = "import"
+    render({ keepScroll: true })
+    return
+  }
+  await commit(parsed.rows, fileName, diff, parsed.skipped)
+}
+
+async function commit(rows, fileName, diff, skipped) {
+  const prev = state.ledger?.source === "file" ? state.ledger.rows : []
+  const ledger = {
+    version: 1,
+    fileName: fileName || "statement.csv",
+    importedAt: Date.now(),
+    rows,
+    skipped: (skipped || []).slice(0, 8),
+    skippedCount: (skipped || []).length,
+  }
+  let stored = true
+  try {
+    await saveLedger(ledger)
+  } catch {
+    stored = false
+  }
+  prefSet("daybook-cleared", "0")
+  state.ledger = { ...ledger, source: "file" }
+  state.newIds = prev.length ? markNew(prev, rows) : new Set()
+  state.pending = null
+  state.sheet = null
+  state.confirm = null
+  state.month = monthsIn(rows).at(-1) || "all"
+  state.tab = "home"
+  state.q = ""
+  state.kind = "all"
+  clearFilters()
+  render()
+  const message = messageFor(diff, rows.length, skipped?.length || 0)
+  toast(stored ? message : `${message}. It may not be here next time.`)
+}
+
+async function doClear() {
+  let stored = true
+  try {
+    await clearLedger()
+  } catch {
+    stored = false
+  }
+  prefSet("daybook-cleared", "1")
+  state.ledger = blankLedger()
+  state.month = "all"
+  state.sheet = null
+  state.confirm = null
+  state.pending = null
+  state.newIds = new Set()
+  state.q = ""
+  state.kind = "all"
+  clearFilters()
+  render()
+  toast(stored ? "Removed from this phone." : "Couldn't remove the saved copy.")
+}
+
+function messageFor(diff, count, skippedCount) {
+  const noun = count === 1 ? "transaction" : "transactions"
+  const skip = skippedCount ? ` · ${skippedCount} skipped` : ""
+  if (!diff || diff.prevCount === 0) return `Imported ${count} ${noun}${skip}`
+  if (diff.added === 0 && diff.removed === 0) return `Already up to date · ${count} ${noun}${skip}`
+  if (diff.appended != null && diff.removed === 0) return `Added ${diff.appended} new · ${count} ${noun}${skip}`
+  const parts = []
+  if (diff.added) parts.push(`${diff.added} added`)
+  if (diff.removed) parts.push(`${diff.removed} removed`)
+  return `Updated · ${parts.join(", ")} · ${count} ${noun}${skip}`
+}
+
+function render(opts = {}) {
+  const main = document.getElementById("main")
+  const scroll = opts.keepScroll ? main?.scrollTop ?? 0 : 0
+  const focusId = opts.keepFocus ? document.activeElement?.id : null
+  const caret = focusId ? document.activeElement.selectionStart : null
+  try {
+    document.getElementById("app").replaceChildren(shell())
+  } catch (error) {
+    console.error(error)
+    document.getElementById("app").textContent = "Daybook hit a problem showing this ledger."
+    return
+  }
+  const nextMain = document.getElementById("main")
+  if (nextMain && opts.keepScroll) nextMain.scrollTop = scroll
+  if (focusId) {
+    const el = document.getElementById(focusId)
+    if (el) {
+      el.focus()
+      if (typeof caret === "number" && el.setSelectionRange) {
+        try {
+          el.setSelectionRange(caret, caret)
+        } catch {
+          /* search inputs can refuse a range */
+        }
+      }
+    }
+  } else if (state.sheet) {
+    document.querySelector("[data-autofocus]")?.focus()
+  }
+  document.title = state.ledger.rows.length ? `${formatMonth(state.month)} · Daybook` : "Daybook"
+}
+
+function shell() {
+  const rows = state.ledger.rows
+  return el(
+    "div",
+    { class: `app${state.sheet ? " sheet-open" : ""}` },
+    header(rows),
+    el("main", { id: "main" }, body()),
+    installCard(),
+    tabbar(),
+    sheet(),
+    state.drag ? el("div", { class: "drop" }, "Drop the CSV to update") : null,
+  )
+}
+
+function header(rows) {
+  const months = monthsIn(rows)
+  return el(
+    "header",
+    { class: "top" },
+    el(
+      "div",
+      { class: "top-row" },
+      el("h1", { class: "brand" }, el("button", { class: "brand-btn", "data-act": "ledger" }, "Daybook")),
+      el("button", { class: "update", "data-act": "update" }, "Update"),
+    ),
+    months.length ? monthBar(months) : null,
+    statusLine(),
+  )
+}
+
+function monthBar(months) {
+  const index = months.indexOf(state.month)
+  const prevOff = state.month === "all" || index <= 0
+  const nextOff = state.month === "all" || index < 0 || index >= months.length - 1
+  return el(
+    "div",
+    { class: "monthbar" },
+    el(
+      "button",
+      {
+        class: "iconbtn",
+        "data-act": prevOff ? "noop" : "month-prev",
+        "aria-label": "Previous month",
+        "aria-disabled": prevOff ? "true" : "false",
+      },
+      chevron("left"),
+    ),
+    el(
+      "div",
+      { class: "month-copy" },
+      el("div", { class: "month-label", id: "month-label" }, state.month === "all" ? "All months" : formatMonth(state.month)),
+      months.length > 1
+        ? el(
+            "button",
+            { class: "textbtn", "data-act": "month-all" },
+            state.month === "all" ? "Latest month" : "All months",
+          )
+        : null,
+    ),
+    el(
+      "button",
+      {
+        class: "iconbtn",
+        "data-act": nextOff ? "noop" : "month-next",
+        "aria-label": "Next month",
+        "aria-disabled": nextOff ? "true" : "false",
+      },
+      chevron("right"),
+    ),
+  )
+}
+
+function statusLine() {
+  const ledger = state.ledger
+  let text = "No statement yet"
+  if (ledger.source === "sample") text = "Preview · not saved on this phone"
+  else if (ledger.source === "file") {
+    const when = ledger.importedAt ? formatWhen(ledger.importedAt) : ""
+    text = when ? `${ledger.fileName} · ${when}` : ledger.fileName
+  }
+  return el("button", { class: "status", id: "status", "data-act": "ledger" }, text)
+}
+
+function body() {
+  if (!state.ledger.rows.length) return emptyState()
+  if (state.tab === "activity") return activity()
+  if (state.tab === "banks") return banks()
+  return home()
+}
+
+function home() {
+  const sum = summarize(state.ledger.rows, state.month, state.mode)
+  const anyInvested = state.ledger.rows.some((row) => row.invested)
+  const recent = sortedDesc(sum.period).slice(0, 6)
+  return el(
+    "div",
+    { class: "stack" },
+    sampleBanner(),
+    el(
+      "section",
+      { class: "hero" },
+      el("p", { class: "kicker", id: "kicker" }, state.mode === "all" ? "Money out" : "Spent"),
+      heroAmount(sum.totalPaise),
+      heroNote(sum, anyInvested),
+      anyInvested ? modeSwitch() : null,
+      sparkline(sum),
+      sum.count ? statsRow(sum) : el("p", { class: "quiet" }, "Nothing in this view."),
+    ),
+    sum.categories.length ? categoryBlock("Where it went", sum.categories, sum.totalPaise) : null,
+    state.mode === "spending" && sum.investedPaise
+      ? categoryBlock("Invested", sum.investedCategories, sum.investedPaise, "Kept out of Spent.")
+      : null,
+    recent.length ? recentBlock(recent, sum.period.length > recent.length) : null,
+  )
+}
+
+function sampleBanner() {
+  if (state.ledger.source !== "sample") return null
+  return el(
+    "section",
+    { class: "banner", id: "sample-banner" },
+    el("div", {}, el("p", { class: "banner-title" }, "Sample ledger"), el("p", {}, "These numbers are made up. Import your CSV and they are replaced. Nothing is uploaded.")),
+    el("button", { class: "update", "data-act": "update" }, "Import CSV"),
+  )
+}
+
+function heroAmount(paise) {
+  const parts = inrParts(paise)
+  return el(
+    "p",
+    { class: "hero-amount", id: "hero-amount" },
+    parts.neg ? el("span", { class: "sign" }, "−") : null,
+    el("span", { class: "rs" }, "₹"),
+    el("span", {}, parts.body),
+    parts.frac ? el("span", { class: "frac" }, `.${parts.frac}`) : null,
+  )
+}
+
+function heroNote(sum, anyInvested) {
+  if (!anyInvested) return null
+  if (state.mode === "spending") {
+    if (!sum.investedPaise) return el("p", { class: "quiet", id: "invested-note" }, "No investments this month.")
+    return el(
+      "p",
+      { class: "note", id: "invested-note" },
+      el("button", { class: "textbtn", "data-act": "mode", "data-mode": "all" }, `${formatINR(sum.investedPaise)} invested, kept separate`),
+    )
+  }
+  return el(
+    "p",
+    { class: "note", id: "invested-note" },
+    `${formatINR(sum.spentPaise)} spending · ${formatINR(sum.investedPaise)} invested`,
+  )
+}
+
+function modeSwitch() {
+  return el(
+    "div",
+    { class: "segment", role: "group", "aria-label": "What the total includes" },
+    el("button", { "data-act": "mode", "data-mode": "spending", "aria-pressed": state.mode === "spending" ? "true" : "false" }, "Spending"),
+    el("button", { "data-act": "mode", "data-mode": "all", "aria-pressed": state.mode === "all" ? "true" : "false" }, "Everything"),
+  )
+}
+
+function statsRow(sum) {
+  const cols = []
+  if (sum.perDayPaise != null) {
+    cols.push(stat("Per day", formatINR(sum.perDayPaise), `over ${sum.dayCount} ${sum.dayCount === 1 ? "day" : "days"}`))
+  }
+  cols.push(stat("Transactions", String(sum.count), state.mode === "all" ? "money out" : "spending"))
+  if (sum.largest) cols.push(stat("Largest", formatINR(sum.largest.paise), sum.largest.merchant))
+  const compare = compareLine(sum)
+  return el("div", {}, el("div", { class: "stats" }, ...cols), compare)
+}
+
+function stat(k, v, s) {
+  return el("div", {}, el("div", { class: "k" }, k), el("div", { class: "v num" }, v), el("div", { class: "s" }, s))
+}
+
+function compareLine(sum) {
+  if (sum.prevPaise == null || !sum.prevKey) return null
+  const delta = sum.totalPaise - sum.prevPaise
+  const name = formatMonthName(sum.prevKey)
+  const text = delta === 0 ? `Same as ${name}` : delta > 0 ? `${formatINR(delta)} more than ${name}` : `${formatINR(Math.abs(delta))} less than ${name}`
+  return el("p", { class: "compare", id: "compare" }, text)
+}
+
+function sparkline(sum) {
+  const series = sum.series
+  if (series.length < 2) return null
+  const w = 320
+  const h = 78
+  const pad = 8
+  const max = Math.max(...series.map((point) => point.paise), 1)
+  const x = (i) => pad + (i * (w - pad * 2)) / (series.length - 1)
+  const y = (paise) => h - pad - (paise / max) * (h - pad * 2)
+  const pts = series.map((point, i) => [x(i), y(point.paise)])
+  const line = pts.map((p, i) => `${i ? "L" : "M"}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(" ")
+  const area = `${line} L${pts[pts.length - 1][0].toFixed(1)},${(h - pad).toFixed(1)} L${pts[0][0].toFixed(1)},${(h - pad).toFixed(1)} Z`
+  const peak = series.reduce((best, point) => (point.paise > best.paise ? point : best), series[0])
+  const dots = series.length <= 16
+  return svg(
+    "svg",
+    {
+      class: "spark",
+      viewBox: `0 0 ${w} ${h}`,
+      role: "img",
+      "aria-label": `Highest ${formatINR(peak.paise)} on ${formatDay(peak.date)}`,
+    },
+    svg("path", { class: "spark-area", d: area }),
+    svg("path", { class: "spark-line", d: line }),
+    ...(dots ? pts.map((p) => svg("circle", { class: "spark-dot", cx: p[0].toFixed(1), cy: p[1].toFixed(1), r: "2.6" })) : []),
+  )
+}
+
+function categoryBlock(title, categories, total, hint) {
+  return el(
+    "section",
+    { class: "section" },
+    el("h2", {}, title),
+    hint ? el("p", { class: "hint" }, hint) : null,
+    el(
+      "div",
+      { class: "panel" },
+      ...categories.map((category) => categoryRow(category, total)),
+    ),
+  )
+}
+
+function categoryRow(category, total) {
+  const pct = total > 0 ? Math.round((category.paise / total) * 100) : 0
+  const width = total > 0 ? Math.max(3, Math.round((category.paise / total) * 100)) : 0
+  const color = colorFor(category.key)
+  return el(
+    "button",
+    {
+      class: "cat",
+      "data-act": "category",
+      "data-key": category.key,
+      style: `--c:${color};--w:${width}%`,
+    },
+    bubble(category.emoji, color),
+    el("span", { class: "cat-name" }, category.name),
+    el("span", { class: "cat-amt num" }, formatINR(category.paise)),
+    el("span", { class: "bar", "aria-hidden": "true" }, el("span", {})),
+    el("span", { class: "pct" }, pct < 1 ? "<1%" : `${pct}%`),
+  )
+}
+
+function recentBlock(rows, more) {
+  return el(
+    "section",
+    { class: "section" },
+    el(
+      "div",
+      { class: "section-head" },
+      el("h2", {}, "Latest"),
+      more ? el("button", { class: "textbtn", "data-act": "see-all" }, "See all") : null,
+    ),
+    el("div", { class: "panel" }, ...groupByDay(rows).flatMap(dayGroup)),
+  )
+}
+
+function activity() {
+  const rows = filteredRows()
+  const groups = groupByDay(rows)
+  const shown = []
+  let used = 0
+  for (const group of groups) {
+    if (used >= state.limit && shown.length) break
+    shown.push(group)
+    used += group.rows.length
+  }
+  const filters = activeFilters()
+  return el(
+    "div",
+    { class: "stack activity" },
+    el("div", { class: "searchwrap" }, el("input", {
+      id: "q",
+      type: "search",
+      placeholder: "Search merchants, banks, amounts",
+      value: state.q,
+      autocomplete: "off",
+      autocapitalize: "off",
+      enterkeyhint: "search",
+      "aria-label": "Search transactions",
+    })),
+    el(
+      "div",
+      { class: "segment kind", role: "group", "aria-label": "Which transactions" },
+      kindButton("all", "All"),
+      kindButton("spending", "Spending"),
+      kindButton("invested", "Invested"),
+    ),
+    filters.length
+      ? el(
+          "div",
+          { class: "chips" },
+          ...filters,
+          el("button", { class: "textbtn", "data-act": "clear-filters" }, "Clear"),
+        )
+      : null,
+    shown.length
+      ? el("div", { class: "feed" }, ...shown.flatMap(dayGroup))
+      : el("div", { class: "empty" }, el("h2", {}, "Nothing matches"), el("p", {}, "Try another search, or clear the filters.")),
+    rows.length > used
+      ? el("button", { class: "more", "data-act": "more" }, `Show more · ${rows.length - used} left`)
+      : null,
+  )
+}
+
+function kindButton(kind, label) {
+  return el("button", { "data-act": "kind", "data-kind": kind, "aria-pressed": state.kind === kind ? "true" : "false" }, label)
+}
+
+function activeFilters() {
+  const chips = []
+  if (state.category) {
+    const row = state.ledger.rows.find((item) => item.categoryKey === state.category)
+    chips.push(el("span", { class: "chip" }, row?.category || state.category))
+  }
+  if (state.bank) {
+    const row = state.ledger.rows.find((item) => item.bankKey === state.bank)
+    chips.push(el("span", { class: "chip" }, row?.bank || state.bank))
+  }
+  return chips
+}
+
+function filteredRows() {
+  const q = state.q.trim().toLowerCase()
+  return sortedDesc(
+    state.ledger.rows.filter((row) => {
+      if (state.month !== "all" && !row.date.startsWith(state.month)) return false
+      if (state.kind === "spending" && row.invested) return false
+      if (state.kind === "invested" && !row.invested) return false
+      if (state.category && row.categoryKey !== state.category) return false
+      if (state.bank && row.bankKey !== state.bank) return false
+      if (!q) return true
+      const digits = String(Math.abs(row.paise) / 100)
+      const hay = `${row.merchant} ${row.category} ${row.bank} ${row.bankRaw} ${row.account} ${digits} ${formatINR(row.paise)}`.toLowerCase()
+      return hay.includes(q)
+    }),
+  )
+}
+
+function dayGroup(group) {
+  return [
+    el(
+      "div",
+      { class: "dayhead" },
+      el("span", {}, formatDay(group.date)),
+      el("span", { class: "num" }, formatINR(group.paise)),
+    ),
+    ...group.rows.map(txnRow),
+  ]
+}
+
+function txnRow(row) {
+  const fresh = state.newIds.has(row.id)
+  return el(
+    "button",
+    { class: `txn${fresh ? " is-new" : ""}`, "data-act": "txn", "data-id": row.id },
+    bubble(row.emoji || "•", colorFor(row.categoryKey)),
+    el("span", { class: "txn-copy" }, el("span", { class: "txn-name" }, row.merchant), el("span", { class: "txn-meta" }, meta(row))),
+    el("span", { class: amountClass(row) }, money(row.paise)),
+  )
+}
+
+function meta(row) {
+  const bits = []
+  if (row.invested) bits.push("Invested")
+  if (row.category) bits.push(row.category)
+  if (row.bank && row.bank !== "Unknown") bits.push(row.bank)
+  const account = accountLabel(row.account)
+  const sameAsBank = account && row.bank && account.toLowerCase() === row.bank.toLowerCase()
+  if (account && account.toLowerCase() !== "manual" && !sameAsBank) bits.push(account)
+  return bits.join(" · ")
+}
+
+function amountClass(row) {
+  if (row.paise < 0) return "txn-amt num in"
+  if (row.invested) return "txn-amt num invested"
+  return "txn-amt num"
+}
+
+function money(paise) {
+  if (paise < 0) return `+${formatINR(Math.abs(paise))}`
+  return formatINR(paise)
+}
+
+function banks() {
+  const period = state.ledger.rows.filter((row) => state.month === "all" || row.date.startsWith(state.month))
+  const banks = byBank(period)
+  if (!banks.length) {
+    return el("div", { class: "empty" }, el("h2", {}, "No banks in this month"), el("p", {}, "Import a statement, or switch months."))
+  }
+  return el(
+    "div",
+    { class: "stack banks" },
+    ...banks.map((bank) =>
+      el(
+        "button",
+        { class: "bank", "data-act": "bank", "data-bank": bank.key },
+        el("div", { class: "bank-top" }, el("span", { class: "bank-name" }, bank.name), el("span", { class: "bank-count" }, `${bank.count} ${bank.count === 1 ? "transaction" : "transactions"}`)),
+        el("div", { class: "bank-total num" }, formatINR(bank.total)),
+        el("p", { class: "bank-split" }, bankSplit(bank)),
+        el(
+          "div",
+          { class: "accounts" },
+          ...bank.accounts.map((account) =>
+            el(
+              "div",
+              { class: "account" },
+              el("span", {}, accountLabel(account.name) || account.name),
+              el("span", { class: "num" }, formatINR(account.paise)),
+            ),
+          ),
+        ),
+      ),
+    ),
+  )
+}
+
+function bankSplit(bank) {
+  const bits = []
+  if (bank.spent) bits.push(`${formatINR(bank.spent)} spending`)
+  if (bank.invested) bits.push(`${formatINR(bank.invested)} invested`)
+  return bits.join(" · ")
+}
+
+function emptyState() {
+  return el(
+    "div",
+    { class: "empty hero-empty" },
+    el("div", { class: "mark", "aria-hidden": "true" }),
+    el("h2", {}, "No statement on this phone yet"),
+    el("p", {}, "Choose the CSV you keep adding to. Each time it grows, tap Update and choose it again. The file stays on this phone."),
+    el("button", { class: "update", "data-act": "update" }, "Choose CSV"),
+    el("button", { class: "textbtn", "data-act": "show-sample" }, "Preview with sample numbers"),
+  )
+}
+
+function tabbar() {
+  return el(
+    "nav",
+    { class: "tabbar", "aria-label": "Sections" },
+    tab("home", "Home", houseIcon()),
+    tab("activity", "Activity", listIcon()),
+    tab("banks", "Banks", bankIcon()),
+  )
+}
+
+function tab(id, label, icon) {
+  const on = state.tab === id
+  return el(
+    "button",
+    { class: "tab", "data-act": "tab", "data-tab": id, role: "tab", "aria-selected": on ? "true" : "false" },
+    icon,
+    el("span", {}, label),
+  )
+}
+
+function installCard() {
+  if (state.installHidden || !isIos() || isStandalone()) return null
+  return el(
+    "div",
+    { class: "install" },
+    el("p", {}, "Add Daybook to your Home Screen. In Safari, tap Share, then Add to Home Screen."),
+    el("button", { class: "textbtn", "data-act": "hide-install" }, "Dismiss"),
+  )
+}
+
+function sheet() {
+  if (state.sheet === "import") return overlay(state.pending ? replaceSheet() : importSheet())
+  if (state.sheet === "detail") return overlay(detailSheet())
+  if (state.sheet === "ledger") return overlay(ledgerSheet())
+  return null
+}
+
+function overlay(content) {
+  return el("div", { class: "backdrop", "data-act": "close" }, el("div", { class: "sheet", "data-act": "noop", role: "dialog", "aria-modal": "true", "aria-labelledby": "sheet-title" }, el("div", { class: "handle", "aria-hidden": "true" }), content))
+}
+
+function importSheet() {
+  return el(
+    "div",
+    {},
+    sheetHead("Update statement"),
+    el("p", { class: "sheet-copy" }, "Choose the CSV you keep adding to. Daybook reads it here and stores the ledger on this phone. It is not uploaded."),
+    el("p", { class: "sheet-copy" }, "When the file grows, choose it again. The newest copy replaces what is saved here. Dates are read as day, month, then year."),
+    el("button", { class: "update wide", "data-act": "pick", "data-autofocus": "true" }, state.busy ? "Reading…" : "Choose CSV"),
+    el(
+      "details",
+      { class: "paste" },
+      el("summary", {}, "Paste CSV text instead"),
+      el("textarea", { id: "paste-box", placeholder: "Bank,Card/Account,Amount,Date,Time,Merchant,Ref", "aria-label": "Pasted CSV" }),
+      el("button", { class: "update wide", "data-act": "paste" }, "Use pasted text"),
+    ),
+    el("p", { class: "sheet-foot" }, "On iPhone, open this page in Safari, tap Share, then Add to Home Screen."),
+  )
+}
+
+function replaceSheet() {
+  const pending = state.pending
+  return el(
+    "div",
+    {},
+    sheetHead("This file is smaller"),
+    el("p", { class: "sheet-copy" }, `${pending.fileName} has ${pending.rows.length} transactions and drops ${pending.diff.removed} that are on this phone now. Importing replaces the ledger.`),
+    el("p", { class: "sheet-copy" }, "An appended statement is usually longer, not shorter."),
+    el("div", { class: "sheet-actions" }, el("button", { class: "update", "data-act": "confirm-replace", "data-autofocus": "true" }, "Replace ledger"), el("button", { class: "quiet-btn", "data-act": "cancel-pending" }, "Keep current")),
+  )
+}
+
+function detailSheet() {
+  const row = state.ledger.rows.find((item) => item.id === state.detailId)
+  if (!row) return el("div", {}, sheetHead("Transaction"), el("p", {}, "That transaction is no longer in the ledger."))
+  const facts = [
+    ["Date", formatLong(row.date)],
+    row.time ? ["Time", row.time] : null,
+    ["Category", row.category],
+    ["Bank", row.bankRaw && row.bankRaw !== row.bank ? `${row.bank} · filed as ${row.bankRaw}` : row.bank],
+    ["Account", accountLabel(row.account) || "—"],
+  ].filter(Boolean)
+  return el(
+    "div",
+    {},
+    sheetHead("Transaction"),
+    el("p", { class: `detail-amount num ${row.paise < 0 ? "in" : row.invested ? "invested" : ""}` }, money(row.paise)),
+    el("p", { class: "detail-merchant" }, row.merchant),
+    row.invested ? el("p", { class: "tag" }, "Invested · not counted as spending") : null,
+    el("dl", { class: "facts" }, ...facts.flatMap(([term, value]) => [el("dt", {}, term), el("dd", {}, value)])),
+  )
+}
+
+function ledgerSheet() {
+  const ledger = state.ledger
+  if (state.confirm === "clear") {
+    return el(
+      "div",
+      {},
+      sheetHead("Remove the ledger?"),
+      el("p", { class: "sheet-copy" }, "This deletes the copy saved on this phone. The CSV file itself is left alone."),
+      el("div", { class: "sheet-actions" }, el("button", { class: "danger", "data-act": "do-clear", "data-autofocus": "true" }, "Remove"), el("button", { class: "quiet-btn", "data-act": "cancel-clear" }, "Cancel")),
+    )
+  }
+  const saved = ledger.source === "file"
+  return el(
+    "div",
+    {},
+    sheetHead("On this phone"),
+    saved
+      ? el(
+          "div",
+          {},
+          el("p", { class: "sheet-stat" }, `${ledger.rows.length} ${ledger.rows.length === 1 ? "transaction" : "transactions"}`),
+          el("p", { class: "sheet-copy" }, ledger.fileName),
+          ledger.importedAt ? el("p", { class: "sheet-copy" }, `Updated ${formatWhen(ledger.importedAt)}`) : null,
+        )
+      : el("p", { class: "sheet-copy" }, ledger.source === "sample" ? "No statement is saved yet. The numbers on screen are a sample." : "No statement is saved yet."),
+    el("p", { class: "sheet-copy" }, "The ledger is stored in this browser, on this phone. It is not uploaded. When you add rows to the CSV, tap Update and choose that same file."),
+    ledger.skippedCount
+      ? el(
+          "div",
+          { class: "skips" },
+          el("p", {}, `${ledger.skippedCount} ${ledger.skippedCount === 1 ? "row was" : "rows were"} skipped last time.`),
+          ...ledger.skipped.map((skip) => el("p", {}, `Line ${skip.line}: ${skip.reason}`)),
+        )
+      : null,
+    el("button", { class: "update wide", "data-act": "update", "data-autofocus": "true" }, saved ? "Import a newer file" : "Import CSV"),
+    saved ? el("button", { class: "textbtn danger-text", "data-act": "ask-clear" }, "Remove from this phone") : null,
+  )
+}
+
+function sheetHead(title) {
+  return el("div", { class: "sheet-head" }, el("h2", { id: "sheet-title" }, title), el("button", { class: "textbtn", "data-act": "close" }, "Close"))
+}
+
+function bubble(emoji, color) {
+  return el("span", { class: "bubble emoji", style: `--c:${color}`, "aria-hidden": "true" }, emoji || "•")
+}
+
+function colorFor(key) {
+  if (COLORS[key]) return COLORS[key]
+  let hash = 0
+  const text = key || ""
+  for (let i = 0; i < text.length; i += 1) hash = (hash * 33 + text.charCodeAt(i)) >>> 0
+  return PALETTE[hash % PALETTE.length]
+}
+
+function isIos() {
+  const ua = navigator.userAgent
+  return /iPad|iPhone|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
+}
+
+function isStandalone() {
+  return window.navigator.standalone === true || window.matchMedia("(display-mode: standalone)").matches
+}
+
+function prefGet(key) {
+  try {
+    return localStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+function prefSet(key, value) {
+  try {
+    localStorage.setItem(key, value)
+  } catch {
+    /* private mode can refuse storage */
+  }
+}
+
+let toastTimer = 0
+function toast(message) {
+  const node = document.getElementById("toast")
+  node.textContent = message
+  node.classList.add("show")
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => node.classList.remove("show"), 3400)
+}
+
+function chevron(dir) {
+  const d = dir === "left" ? "M14 6 L8 12 L14 18" : "M10 6 L16 12 L10 18"
+  return svg("svg", { viewBox: "0 0 24 24", class: "chev", "aria-hidden": "true" }, svg("path", { d, fill: "none", stroke: "currentColor", "stroke-width": "1.8", "stroke-linecap": "round", "stroke-linejoin": "round" }))
+}
+
+function houseIcon() {
+  return svg("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" }, svg("path", { d: "M4 11.5 L12 5 L20 11.5 V20 H15.2 V14.2 H8.8 V20 H4 Z", fill: "none", stroke: "currentColor", "stroke-width": "1.7", "stroke-linejoin": "round" }))
+}
+
+function listIcon() {
+  return svg("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" }, svg("path", { d: "M8 7 H20 M8 12 H20 M8 17 H20 M4.5 7 H5 M4.5 12 H5 M4.5 17 H5", fill: "none", stroke: "currentColor", "stroke-width": "1.7", "stroke-linecap": "round" }))
+}
+
+function bankIcon() {
+  return svg("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" }, svg("path", { d: "M4 10 H20 M6 10 V18 M10 10 V18 M14 10 V18 M18 10 V18 M4 18 H20 M12 4 L20 10 H4 Z", fill: "none", stroke: "currentColor", "stroke-width": "1.7", "stroke-linejoin": "round", "stroke-linecap": "round" }))
+}
+
+function el(tag, attrs, ...kids) {
+  const node = document.createElement(tag)
+  fill(node, tag, attrs, kids)
+  return node
+}
+
+function svg(tag, attrs, ...kids) {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag)
+  fill(node, tag, attrs, kids)
+  return node
+}
+
+function fill(node, tag, attrs, kids) {
+  for (const [key, value] of Object.entries(attrs || {})) {
+    if (value == null || value === false) continue
+    node.setAttribute(key, value === true ? "" : String(value))
+  }
+  if (tag === "button" && !node.hasAttribute("type")) node.setAttribute("type", "button")
+  for (const kid of kids.flat()) {
+    if (kid == null || kid === false) continue
+    node.append(kid instanceof Node ? kid : document.createTextNode(String(kid)))
+  }
+}

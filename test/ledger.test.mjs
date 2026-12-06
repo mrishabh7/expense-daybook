@@ -1,0 +1,111 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+import { diffRows, markNew, parseAmount, parseDate, parseLedger } from "../js/csv.js"
+import { formatINR } from "../js/format.js"
+import { sampleCsv } from "../js/sample.js"
+import { daySpan, summarize } from "../js/stats.js"
+
+test("dates are day, then month", () => {
+  assert.equal(parseDate("01-12-2026"), "2026-12-01")
+  assert.equal(parseDate("03/12/26"), "2026-12-03")
+  assert.equal(parseDate("06/12/2026"), "2026-12-06")
+  assert.equal(parseDate("2026-12-06"), "2026-12-06")
+  assert.equal(parseDate("31-02-2026"), null)
+  assert.equal(parseDate("03/13/26"), null)
+})
+
+test("amounts keep paise and Indian grouping", () => {
+  assert.equal(parseAmount("92.04"), 9204)
+  assert.equal(parseAmount("13750.00"), 1375000)
+  assert.equal(parseAmount("1,23,456"), 12345600)
+  assert.equal(parseAmount("₹1,200.50"), 120050)
+  assert.equal(parseAmount("(40)"), -4000)
+  assert.equal(parseAmount(""), null)
+  assert.equal(formatINR(10050), "₹100.50")
+  assert.equal(formatINR(1234567), "₹12,345.67")
+  assert.equal(formatINR(4262000), "₹42,620")
+  assert.equal(formatINR(-4000), "−₹40")
+})
+
+test("statement shape: emoji categories, card numbers, bank aliases", () => {
+  const csv = [
+    "Notes from a download",
+    "Bank,Card/Account,Amount,Date,Time,Merchant,Ref",
+    "North,Manual,463,01-12-2026,,Weekly Market,Groceries 🛒",
+    "Harbor,4611,92.04,03/12/26,,City Metro,Transportation 🚖",
+    "Scapia Federal,Manual,10,02-12-2026,,Cafe North,Dining Out 🌮",
+    "Scapia Fed,Scapia,20,02-12-2026,,Index Fund,Investments_MF 📈",
+    "North,Manual,30,02-12-2026,,Northwind School,Child's Education 🧑‍🏫",
+    "North,Manual,5,02-12-2026,,Pension,Investments_NPS 📈",
+    "Harbor,\"4242\",\"1,250.00\",04-12-2026,,\"Market, Weekly\",Shopping 🛍️",
+    "North,Manual,nope,05-12-2026,,Broken,Rent 🏡",
+    "North,Manual,12,not-a-date,,Broken,Rent 🏡",
+  ].join("\n")
+  const parsed = parseLedger(`\uFEFF${csv}`)
+  assert.equal(parsed.ok, true)
+  assert.equal(parsed.rows.length, 7)
+  const pension = parsed.rows.find((row) => row.merchant === "Pension")
+  assert.equal(pension.invested, true)
+  assert.equal(pension.category, "Investments NPS")
+  assert.equal(parsed.skipped.length, 2)
+  const edu = parsed.rows.find((row) => row.categoryKey === "child's education")
+  assert.equal(edu.category, "Child's Education")
+  assert.equal(edu.emoji, "🧑‍🏫")
+  const fund = parsed.rows.find((row) => row.merchant === "Index Fund")
+  assert.equal(fund.invested, true)
+  assert.equal(fund.category, "Investments MF")
+  assert.equal(fund.bank, "Scapia")
+  assert.equal(fund.bankRaw, "Scapia Fed")
+  assert.equal(parsed.rows.find((row) => row.merchant === "Cafe North").bankRaw, "Scapia Federal")
+  const shop = parsed.rows.find((row) => row.category === "Shopping")
+  assert.equal(shop.merchant, "Market, Weekly")
+  assert.equal(shop.paise, 125000)
+  assert.equal(shop.emoji, "🛍️")
+  const metro = parsed.rows.find((row) => row.merchant === "City Metro")
+  assert.equal(metro.paise, 9204)
+  assert.equal(metro.date, "2026-12-03")
+})
+
+test("re-importing a longer file reports the appended rows", () => {
+  const base = parseLedger("Amount,Date,Merchant,Category\n10,01-12-2026,Cafe,Dining\n20,02-12-2026,Metro,Transport\n").rows
+  const next = parseLedger("Amount,Date,Merchant,Category\n10,01-12-2026,Cafe,Dining\n20,02-12-2026,Metro,Transport\n30,03-12-2026,Rent,Rent\n").rows
+  const diff = diffRows(base, next)
+  assert.equal(diff.appended, 1)
+  assert.equal(diff.removed, 0)
+  const fresh = markNew(base, next)
+  assert.deepEqual([...fresh], ["r2"])
+  assert.equal(diffRows(base, base).added, 0)
+  const shorter = diffRows(next, base)
+  assert.equal(shorter.removed, 1)
+  assert.equal(shorter.appended, null)
+})
+
+test("duplicate rows stay distinct", () => {
+  const parsed = parseLedger("Amount,Date,Merchant\n40,01-12-2026,Metro\n40,01-12-2026,Metro\n")
+  assert.equal(parsed.rows.length, 2)
+  assert.equal(parsed.rows[0].id, "r0")
+  assert.equal(parsed.rows[1].id, "r1")
+  assert.equal(parsed.rows[0].sig, parsed.rows[1].sig)
+})
+
+test("sample ledger separates spending and investments", () => {
+  const parsed = parseLedger(sampleCsv(new Date(2026, 11, 6)))
+  assert.equal(parsed.ok, true)
+  assert.equal(parsed.rows.length, 15)
+  const sum = summarize(parsed.rows, "2026-12", "spending")
+  assert.equal(sum.spentPaise, 4262000)
+  assert.equal(sum.investedPaise, 1500000)
+  assert.equal(sum.totalPaise, 4262000)
+  assert.equal(sum.dayCount, 6)
+  const all = summarize(parsed.rows, "2026-12", "all")
+  assert.equal(all.totalPaise, 5762000)
+  assert.equal(daySpan("2026-12-01", "2026-12-06"), 6)
+})
+
+test("semicolon files and a missing header", () => {
+  const parsed = parseLedger("Amount;Date;Merchant\n15;01-01-2026;Cafe\n")
+  assert.equal(parsed.rows.length, 1)
+  assert.equal(parsed.rows[0].paise, 1500)
+  const bad = parseLedger("hello,world\nno,columns\n")
+  assert.equal(bad.ok, false)
+})
