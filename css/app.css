@@ -474,20 +474,26 @@ main {
 .quiet-btn { border: 1px solid var(--line); }
 .quiet-btn.wide { display: block; width: 100%; margin-top: 8px; }
 .month-list { margin-top: 8px; }
-.month-option {
-  width: 100%;
+.month-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-top: 1px solid var(--line);
+}
+.month-jump {
+  flex: 1;
+  min-width: 0;
   min-height: 48px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   text-align: left;
-  padding: 10px 2px;
-  border-top: 1px solid var(--line);
   font-weight: 720;
 }
-.month-option[aria-selected="true"] { color: var(--stamp); }
-.month-option-count { color: var(--muted); font-size: 13px; font-weight: 650; }
+.month-jump[aria-selected="true"] { color: var(--stamp); }
+.month-option-count { color: var(--muted); font-size: 13px; font-weight: 650; white-space: nowrap; }
+.month-delete { flex: none; margin: 0; min-height: 44px; padding: 0 2px; }
 .danger { background: var(--stamp); color: #fff; }
 @media (prefers-color-scheme: dark) {
   .danger { color: #2a100e; }

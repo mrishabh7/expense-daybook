@@ -337,6 +337,11 @@ function reindex(rows) {
     .map((row, index) => ({ ...row, index, id: `r${index}` }))
 }
 
+export function withoutMonths(rows, months) {
+  const skip = new Set(months || [])
+  return reindex((rows || []).filter((row) => !skip.has(String(row.date || "").slice(0, 7))))
+}
+
 export function mergeByMonth(prev, next) {
   if (!prev?.length) return reindex(next)
   const monthOf = (row) => row.date.slice(0, 7)

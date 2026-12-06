@@ -1,4 +1,4 @@
-import { parseLedger, diffRows, markNew, mergeByMonth } from "./csv.js"
+import { parseLedger, diffRows, markNew, mergeByMonth, withoutMonths } from "./csv.js"
 import { loadLedger, saveLedger, clearLedger, loadFileHandle, saveFileHandle, clearFileHandle } from "./store.js"
 import { summarize, byBank, monthsIn, sortedDesc, groupByDay } from "./stats.js"
 import {
@@ -49,6 +49,7 @@ const state = {
   busy: false,
   fileHandle: null,
   canRefreshFile: false,
+  dropMonth: null,
 }
 
 let refreshing = false
@@ -235,7 +236,18 @@ function onClick(event) {
       state.month = button.dataset.month || monthsIn(state.ledger.rows).at(-1) || "all"
       clearFilters()
       state.sheet = null
+      state.confirm = null
+      state.dropMonth = null
       render()
+      break
+    case "ask-drop-month":
+      if (state.ledger.source !== "file") break
+      state.dropMonth = button.dataset.month || null
+      state.confirm = state.dropMonth ? "month" : null
+      render({ keepScroll: true })
+      break
+    case "do-drop-month":
+      void dropSavedMonth()
       break
     case "category":
       state.category = button.dataset.key
@@ -280,6 +292,7 @@ function onClick(event) {
         state.pending = null
         void commit(pending.rows, pending.fileName, pending.diff, pending.skipped, {
           fileCount: pending.fileRows?.length,
+          omittedMonths: pending.omittedMonths,
         })
       }
       break
@@ -296,6 +309,7 @@ function onClick(event) {
       break
     case "cancel-clear":
       state.confirm = null
+      state.dropMonth = null
       render({ keepScroll: true })
       break
     case "show-sample":
@@ -320,6 +334,7 @@ function closeSheet() {
   state.sheet = null
   state.confirm = null
   state.pending = null
+  state.dropMonth = null
   render({ keepScroll: true })
 }
 
@@ -538,7 +553,11 @@ async function ingest(text, fileName, opts = {}) {
     return
   }
   const prev = state.ledger?.source === "file" ? state.ledger.rows : []
-  const merged = mergeByMonth(prev, parsed.rows)
+  const fileMonths = new Set(parsed.rows.map((row) => row.date.slice(0, 7)))
+  let omittedMonths = [...(state.ledger?.source === "file" ? state.ledger.omittedMonths || [] : [])]
+  let merged = mergeByMonth(prev, parsed.rows)
+  if (opts.auto) merged = withoutMonths(merged, omittedMonths)
+  else omittedMonths = omittedMonths.filter((month) => !fileMonths.has(month))
   const diff = diffRows(prev, merged)
   if (opts.auto && (opts.epoch !== refreshEpoch || (diff.added === 0 && diff.removed === 0))) return
   if (!opts.auto && prev.length && merged.length < prev.length && diff.removed > 0) {
@@ -548,6 +567,7 @@ async function ingest(text, fileName, opts = {}) {
       fileName,
       diff,
       skipped: parsed.skipped,
+      omittedMonths,
     }
     state.sheet = "import"
     render({ keepScroll: true })
@@ -557,6 +577,7 @@ async function ingest(text, fileName, opts = {}) {
     keepPlace: Boolean(opts.auto),
     fileCount: parsed.rows.length,
     epoch: opts.epoch,
+    omittedMonths,
   })
 }
 
@@ -574,6 +595,7 @@ async function applyCommit(rows, fileName, diff, skipped, opts) {
     rows,
     skipped: (skipped || []).slice(0, 8),
     skippedCount: (skipped || []).length,
+    omittedMonths: opts.omittedMonths ?? state.ledger?.omittedMonths ?? [],
   }
   let stored = true
   try {
@@ -632,12 +654,55 @@ async function finishClear() {
   state.sheet = null
   state.confirm = null
   state.pending = null
+  state.dropMonth = null
   state.newIds = new Set()
   state.q = ""
   state.kind = "all"
   clearFilters()
   render()
   toast(stored ? "Removed from this phone." : "Couldn't remove the saved copy.")
+}
+
+async function dropSavedMonth() {
+  const month = state.dropMonth
+  const ledger = state.ledger
+  if (!month || ledger?.source !== "file") return
+  const rows = withoutMonths(ledger.rows, [month])
+  const label = formatMonth(month)
+  if (!rows.length) {
+    state.dropMonth = null
+    state.confirm = null
+    await doClear()
+    return
+  }
+  const omittedMonths = [...new Set([...(ledger.omittedMonths || []), month])]
+  await exclusive(async () => {
+    const next = {
+      version: 1,
+      fileName: ledger.fileName,
+      importedAt: Date.now(),
+      rows,
+      skipped: ledger.skipped || [],
+      skippedCount: ledger.skippedCount || 0,
+      omittedMonths,
+    }
+    let stored = true
+    try {
+      await saveLedger(next)
+    } catch {
+      stored = false
+    }
+    state.ledger = { ...next, source: "file" }
+    state.newIds = new Set()
+    if (state.month === month) state.month = monthsIn(rows).at(-1) || "all"
+    state.confirm = null
+    state.dropMonth = null
+    render({ keepScroll: true })
+    const removed = ledger.rows.length - rows.length
+    const noun = removed === 1 ? "transaction" : "transactions"
+    const message = `${label} removed · ${removed} ${noun}`
+    toast(stored ? message : `${message}. It may come back next time.`)
+  })
 }
 
 function messageFor(diff, count, skippedCount, kept) {
@@ -1179,6 +1244,7 @@ function installCard() {
 }
 
 function sheet() {
+  if (state.confirm === "month") return overlay(dropMonthSheet())
   if (state.sheet === "import") return overlay(state.pending ? replaceSheet() : importSheet())
   if (state.sheet === "detail") return overlay(detailSheet())
   if (state.sheet === "ledger") return overlay(ledgerSheet())
@@ -1246,7 +1312,8 @@ function replaceSheet() {
 }
 
 function monthSheet() {
-  const months = [...monthsIn(state.ledger.rows)].reverse()
+  const months = monthsIn(state.ledger.rows)
+  const saved = state.ledger.source === "file"
   return el(
     "div",
     {},
@@ -1254,37 +1321,86 @@ function monthSheet() {
     el(
       "p",
       { class: "sheet-copy" },
-      months.length > 1 ? "The arrows move one month at a time. Tap a month to jump to it." : "This ledger only has one month so far. Import an earlier file and it stays here too.",
+      saved
+        ? "These months are saved on this phone. Delete takes one month off this phone. The CSV file is left alone."
+        : months.length > 1
+          ? "The arrows move between months. Tap a month to open it."
+          : "This ledger only has one month so far.",
     ),
-    el(
-      "div",
-      { class: "month-list" },
-      ...months.map((month) => monthOption(month, formatMonth(month), monthCount(month))),
-      months.length > 1 ? monthOption("all", "All months", String(state.ledger.rows.length)) : null,
-    ),
+    loadedMonths({ deletable: saved, jumpAll: months.length > 1 }),
+    omittedNote(),
   )
 }
 
-function monthOption(month, label, count) {
+function loadedMonths({ deletable, jumpAll }) {
+  const months = [...monthsIn(state.ledger.rows)].reverse()
+  return el(
+    "div",
+    { class: "month-list" },
+    ...months.map((month) => monthRow(month, deletable)),
+    jumpAll ? monthRow("all", false) : null,
+  )
+}
+
+function monthRow(month, deletable) {
+  const label = month === "all" ? "All months" : formatMonth(month)
   const selected = state.month === month
   return el(
-    "button",
-    {
-      class: "month-option",
-      "data-act": "month-set",
-      "data-month": month,
-      "aria-selected": selected ? "true" : "false",
-      "data-autofocus": selected ? "true" : null,
-    },
-    el("span", {}, label),
-    el("span", { class: "month-option-count" }, count),
+    "div",
+    { class: "month-row" },
+    el(
+      "button",
+      {
+        class: "month-jump",
+        "data-act": "month-set",
+        "data-month": month,
+        "aria-selected": selected ? "true" : "false",
+        "data-autofocus": selected ? "true" : null,
+      },
+      el("span", {}, label),
+      el("span", { class: "month-option-count" }, month === "all" ? `${state.ledger.rows.length} transactions` : monthDetail(month)),
+    ),
+    deletable
+      ? el(
+          "button",
+          { class: "textbtn month-delete", "data-act": "ask-drop-month", "data-month": month, "aria-label": `Delete ${label}` },
+          "Delete",
+        )
+      : null,
   )
 }
 
-function monthCount(month) {
-  const count = state.ledger.rows.filter((row) => row.date.startsWith(month)).length
-  if (!count) return "Nothing"
-  return String(count)
+function monthDetail(month) {
+  const rows = state.ledger.rows.filter((row) => row.date.startsWith(month))
+  const noun = rows.length === 1 ? "transaction" : "transactions"
+  const paise = rows.reduce((sum, row) => sum + row.paise, 0)
+  return `${rows.length} ${noun} · ${formatINR(paise)}`
+}
+
+function omittedNote() {
+  const months = state.ledger?.omittedMonths || []
+  if (!months.length || state.ledger.source !== "file") return null
+  const names = months.map((month) => formatMonth(month)).join(", ")
+  return el("p", { class: "sheet-copy" }, `${names} ${months.length === 1 ? "is" : "are"} off this phone. Import a file that includes ${months.length === 1 ? "it" : "them"} to bring ${months.length === 1 ? "it" : "them"} back.`)
+}
+
+function dropMonthSheet() {
+  const month = state.dropMonth
+  const rows = state.ledger.rows.filter((row) => row.date.startsWith(month || ""))
+  const label = month ? formatMonth(month) : "This month"
+  const noun = rows.length === 1 ? "transaction" : "transactions"
+  return el(
+    "div",
+    {},
+    sheetHead(`Remove ${label}?`),
+    el("p", { class: "sheet-copy" }, `${rows.length} ${noun} leave this phone. Other months stay. The CSV file is left alone.`),
+    el(
+      "div",
+      { class: "sheet-actions" },
+      el("button", { class: "danger", "data-act": "do-drop-month", "data-autofocus": "true" }, "Remove"),
+      el("button", { class: "quiet-btn", "data-act": "cancel-clear" }, "Cancel"),
+    ),
+  )
 }
 
 function detailSheet() {
@@ -1331,6 +1447,8 @@ function ledgerSheet() {
           el("p", { class: "sheet-stat" }, `${ledger.rows.length} ${ledger.rows.length === 1 ? "transaction" : "transactions"}`),
           el("p", { class: "sheet-copy" }, ledger.fileName),
           ledger.importedAt ? el("p", { class: "sheet-copy" }, `Updated ${formatWhen(ledger.importedAt)}`) : null,
+          loadedMonths({ deletable: true, jumpAll: false }),
+          omittedNote(),
         )
       : el("p", { class: "sheet-copy" }, ledger.source === "sample" ? "No statement is saved yet. The numbers on screen are a sample." : "No statement is saved yet."),
     el("p", { class: "sheet-copy" }, "The ledger is stored in this browser, on this phone, and loads again when you reopen Daybook. It is not uploaded. When the CSV changes, tap Update. Months missing from the new file are kept."),
