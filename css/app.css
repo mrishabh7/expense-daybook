@@ -47,6 +47,7 @@ body {
 }
 button, input, textarea { font: inherit; color: inherit; }
 button { background: none; border: 0; padding: 0; cursor: pointer; user-select: none; -webkit-tap-highlight-color: transparent; }
+button svg { pointer-events: none; }
 button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus-visible {
   outline: 2px solid var(--stamp);
   outline-offset: 2px;
@@ -119,7 +120,14 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus
   min-height: 48px;
 }
 .month-copy { text-align: center; }
-.month-label { font-family: var(--serif); font-size: 18px; letter-spacing: -0.02em; }
+.month-label {
+  display: block;
+  width: 100%;
+  min-height: 32px;
+  font-family: var(--serif);
+  font-size: 18px;
+  letter-spacing: -0.02em;
+}
 .iconbtn {
   width: 44px;
   height: 44px;
@@ -127,6 +135,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus
   place-items: center;
   border-radius: 12px;
   color: var(--ink);
+  position: relative;
+  z-index: 1;
+  touch-action: manipulation;
 }
 .iconbtn[aria-disabled="true"] { opacity: 0.28; }
 .chev { width: 22px; height: 22px; }
@@ -461,6 +472,22 @@ main {
   font-weight: 750;
 }
 .quiet-btn { border: 1px solid var(--line); }
+.quiet-btn.wide { display: block; width: 100%; margin-top: 8px; }
+.month-list { margin-top: 8px; }
+.month-option {
+  width: 100%;
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  text-align: left;
+  padding: 10px 2px;
+  border-top: 1px solid var(--line);
+  font-weight: 720;
+}
+.month-option[aria-selected="true"] { color: var(--stamp); }
+.month-option-count { color: var(--muted); font-size: 13px; font-weight: 650; }
 .danger { background: var(--stamp); color: #fff; }
 @media (prefers-color-scheme: dark) {
   .danger { color: #2a100e; }

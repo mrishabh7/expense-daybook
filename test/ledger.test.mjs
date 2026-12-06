@@ -1,15 +1,21 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { diffRows, markNew, parseAmount, parseDate, parseLedger } from "../js/csv.js"
-import { formatINR } from "../js/format.js"
+import { diffRows, markNew, mergeByMonth, parseAmount, parseDate, parseLedger } from "../js/csv.js"
+import { formatDay, formatINR } from "../js/format.js"
 import { sampleCsv } from "../js/sample.js"
-import { daySpan, summarize } from "../js/stats.js"
+import { daySpan, monthsIn, summarize } from "../js/stats.js"
 
 test("dates are day, then month", () => {
   assert.equal(parseDate("01-12-2026"), "2026-12-01")
   assert.equal(parseDate("03/12/26"), "2026-12-03")
   assert.equal(parseDate("06/12/2026"), "2026-12-06")
   assert.equal(parseDate("2026-12-06"), "2026-12-06")
+  assert.equal(parseDate("2026/12/06"), "2026-12-06")
+  assert.equal(parseDate("06-12-2026 09:15"), "2026-12-06")
+  assert.equal(parseDate("2026-12-06T14:30:00.000Z"), "2026-12-06")
+  assert.equal(parseDate("06 Dec 2026"), "2026-12-06")
+  assert.equal(parseDate("06-Dec-2026"), "2026-12-06")
+  assert.equal(parseDate("Dec 6, 2026"), "2026-12-06")
   assert.equal(parseDate("31-02-2026"), null)
   assert.equal(parseDate("03/13/26"), null)
 })
@@ -91,7 +97,7 @@ test("duplicate rows stay distinct", () => {
 test("sample ledger separates spending and investments", () => {
   const parsed = parseLedger(sampleCsv(new Date(2026, 11, 6)))
   assert.equal(parsed.ok, true)
-  assert.equal(parsed.rows.length, 15)
+  assert.equal(parsed.rows.length, 18)
   const sum = summarize(parsed.rows, "2026-12", "spending")
   assert.equal(sum.spentPaise, 4262000)
   assert.equal(sum.investedPaise, 1500000)
@@ -100,6 +106,34 @@ test("sample ledger separates spending and investments", () => {
   const all = summarize(parsed.rows, "2026-12", "all")
   assert.equal(all.totalPaise, 5762000)
   assert.equal(daySpan("2026-12-01", "2026-12-06"), 6)
+})
+
+test("importing one month keeps the other months", () => {
+  const october = parseLedger("Amount,Date,Merchant\n10,01-10-2026,Market,Groceries\n20,02-10-2026,Cafe,Dining\n").rows
+  const december = parseLedger("Amount,Date,Merchant\n30,06-12-2026,Rent,Rent\n").rows
+  const merged = mergeByMonth(october, december)
+  assert.deepEqual(monthsIn(merged), ["2026-10", "2026-12"])
+  assert.equal(merged.filter((row) => row.date.startsWith("2026-10")).length, 2)
+  assert.equal(merged.find((row) => row.merchant === "Rent").date, "2026-12-06")
+  const full = parseLedger("Amount,Date,Merchant\n10,01-10-2026,Market,Groceries\n30,06-12-2026,Rent,Rent\n").rows
+  const replaced = mergeByMonth(merged, full)
+  assert.equal(replaced.length, 2)
+  assert.equal(replaced.some((row) => row.merchant === "Cafe"), false)
+})
+
+test("a long ledger can show every month without a bad date", () => {
+  const csv = [
+    "Amount,Date,Merchant",
+    "10,04-10-2026,October",
+    "20,12-11-2026,November",
+    "30,06-12-2026,December",
+    "40,02-01-2027,January",
+  ].join("\n")
+  const rows = parseLedger(csv).rows
+  const sum = summarize(rows, "all", "all")
+  assert.ok(sum.series.length >= 2)
+  assert.match(formatDay(sum.series[0].date), /2026/)
+  assert.equal(sum.totalPaise, 10000)
 })
 
 test("semicolon files and a missing header", () => {

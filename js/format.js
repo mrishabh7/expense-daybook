@@ -1,6 +1,12 @@
 export function fromISO(iso) {
-  const [y, m, d] = iso.split("-").map(Number)
-  return new Date(y, m - 1, d)
+  const [y, m, d] = String(iso || "").split("-").map(Number)
+  return new Date(y, (m || 1) - 1, d || 1)
+}
+
+function asDate(iso) {
+  const text = String(iso || "")
+  const dt = fromISO(text.length === 7 ? `${text}-01` : text)
+  return Number.isNaN(dt.getTime()) ? null : dt
 }
 
 export function toISO(dt) {
@@ -29,20 +35,27 @@ export function formatINR(paise) {
 }
 
 export function formatDay(iso) {
+  const dt = asDate(iso)
+  if (!dt) return String(iso || "")
+  if (String(iso).length === 7) {
+    return new Intl.DateTimeFormat("en-IN", { month: "short", year: "numeric" }).format(dt)
+  }
   return new Intl.DateTimeFormat("en-IN", {
     weekday: "short",
     day: "numeric",
     month: "short",
-  }).format(fromISO(iso))
+  }).format(dt)
 }
 
 export function formatLong(iso) {
+  const dt = asDate(iso)
+  if (!dt) return String(iso || "")
   return new Intl.DateTimeFormat("en-IN", {
     weekday: "short",
     day: "numeric",
     month: "short",
     year: "numeric",
-  }).format(fromISO(iso))
+  }).format(dt)
 }
 
 export function formatMonth(ym) {

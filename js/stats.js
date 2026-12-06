@@ -1,7 +1,7 @@
 import { addDays, fromISO } from "./format.js"
 
 export function monthsIn(rows) {
-  return [...new Set(rows.map((row) => row.date.slice(0, 7)))].sort()
+  return [...new Set(rows.map((row) => row.date.slice(0, 7)).filter((key) => /^\d{4}-\d{2}$/.test(key)))].sort()
 }
 
 export function prevMonth(ym) {
