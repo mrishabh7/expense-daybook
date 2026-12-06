@@ -59,14 +59,50 @@ export function parseAmount(raw) {
   return neg ? -paise : paise
 }
 
+const MONTH_INDEX = new Map([
+  ["jan", 1],
+  ["feb", 2],
+  ["mar", 3],
+  ["apr", 4],
+  ["may", 5],
+  ["jun", 6],
+  ["jul", 7],
+  ["aug", 8],
+  ["sep", 9],
+  ["oct", 10],
+  ["nov", 11],
+  ["dec", 12],
+])
+
+function monthNumber(name) {
+  return MONTH_INDEX.get(String(name || "").slice(0, 3).toLowerCase()) || 0
+}
+
+function yearNumber(raw) {
+  let year = +raw
+  if (year < 100) year += 2000
+  return year
+}
+
 export function parseDate(raw) {
-  const s = String(raw ?? "").trim()
+  let s = String(raw ?? "").trim()
+  if (!s) return null
+  s = s.replace(/[T ]\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:\s*[AP]M)?(?:Z|[+-]\d{2}:?\d{2})?$/i, "").trim()
+  s = s.replace(/,/g, " ").replace(/\s+/g, " ")
   let m
   if ((m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s))) return validDate(+m[1], +m[2], +m[3])
-  if ((m = /^(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{2}|\d{4})$/.exec(s))) {
-    let year = +m[3]
-    if (year < 100) year += 2000
-    return validDate(year, +m[2], +m[1])
+  if ((m = /^(\d{4})[\/.](\d{1,2})[\/.](\d{1,2})$/.exec(s))) return validDate(+m[1], +m[2], +m[3])
+  if ((m = /^(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{2}|\d{4})$/.exec(s))) return validDate(yearNumber(m[3]), +m[2], +m[1])
+  if ((m = /^(\d{1,2}) (\d{1,2}) (\d{2}|\d{4})$/.exec(s))) return validDate(yearNumber(m[3]), +m[2], +m[1])
+  if ((m = /^(\d{1,2})[ \-]([A-Za-z]{3,9})[ \-](\d{2}|\d{4})$/.exec(s))) {
+    const month = monthNumber(m[2])
+    if (!month) return null
+    return validDate(yearNumber(m[3]), month, +m[1])
+  }
+  if ((m = /^([A-Za-z]{3,9}) (\d{1,2}) (\d{2}|\d{4})$/.exec(s))) {
+    const month = monthNumber(m[1])
+    if (!month) return null
+    return validDate(yearNumber(m[3]), month, +m[2])
   }
   return null
 }
@@ -293,6 +329,22 @@ export function parseLedger(text) {
   }
   const rows = draft.map((item, index) => ({ ...item, index, id: `r${index}` }))
   return { ok: true, rows, skipped }
+}
+
+function reindex(rows) {
+  return [...rows]
+    .sort((a, b) => a.date.localeCompare(b.date) || a.index - b.index)
+    .map((row, index) => ({ ...row, index, id: `r${index}` }))
+}
+
+export function mergeByMonth(prev, next) {
+  if (!prev?.length) return reindex(next)
+  const monthOf = (row) => row.date.slice(0, 7)
+  const nextMonths = new Set(next.map(monthOf))
+  const covers = prev.every((row) => nextMonths.has(monthOf(row)))
+  if (covers) return reindex(next)
+  const kept = prev.filter((row) => !nextMonths.has(monthOf(row)))
+  return reindex([...kept, ...next])
 }
 
 export function diffRows(prev, next) {

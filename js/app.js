@@ -1,5 +1,5 @@
-import { parseLedger, diffRows, markNew } from "./csv.js"
-import { loadLedger, saveLedger, clearLedger } from "./store.js"
+import { parseLedger, diffRows, markNew, mergeByMonth } from "./csv.js"
+import { loadLedger, saveLedger, clearLedger, loadFileHandle, saveFileHandle, clearFileHandle } from "./store.js"
 import { summarize, byBank, monthsIn, sortedDesc, groupByDay } from "./stats.js"
 import {
   formatINR,
@@ -47,6 +47,21 @@ const state = {
   installHidden: false,
   drag: false,
   busy: false,
+  fileHandle: null,
+  canRefreshFile: false,
+}
+
+let refreshing = false
+let refreshEpoch = 0
+let writeTail = Promise.resolve()
+
+function exclusive(fn) {
+  const run = writeTail.then(() => fn())
+  writeTail = run.then(
+    () => {},
+    () => {},
+  )
+  return run
 }
 
 const fileInput = document.getElementById("file")
@@ -54,7 +69,8 @@ const fileInput = document.getElementById("file")
 init()
 
 async function init() {
-  const saved = await loadLedger()
+  const [saved, handle] = await Promise.all([loadLedger(), loadFileHandle()])
+  state.fileHandle = handle && typeof handle.getFile === "function" ? handle : null
   if (ledgerUsable(saved)) {
     state.ledger = { ...saved, source: "file", skipped: saved.skipped || [], skippedCount: saved.skippedCount || 0 }
   } else if (prefGet("daybook-cleared") === "1") {
@@ -69,6 +85,7 @@ async function init() {
   state.month = months.at(-1) || "all"
   bind()
   render()
+  void refreshSavedFile()
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register(new URL("../sw.js", import.meta.url)).catch(() => {})
   }
@@ -99,7 +116,7 @@ function bind() {
   document.body.addEventListener("keydown", onKey)
   fileInput.addEventListener("change", () => {
     const file = fileInput.files?.[0]
-    if (file) readFile(file)
+    if (file) void readFile(file, { forgetHandle: true })
   })
   let dragDepth = 0
   document.addEventListener("dragenter", (event) => {
@@ -122,7 +139,10 @@ function bind() {
     dragDepth = 0
     setDrag(false)
     const file = event.dataTransfer.files?.[0]
-    if (file) readFile(file)
+    if (file) void takeDrop(event, file)
+  })
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") void refreshSavedFile()
   })
 }
 
@@ -173,11 +193,19 @@ function onClick(event) {
       render({ keepScroll: true })
       break
     case "pick":
-      fileInput.click()
+      void pick()
       break
-    case "paste":
-      ingest(document.getElementById("paste-box")?.value || "", "Pasted CSV")
+    case "refresh-file":
+      void refreshFile()
       break
+    case "paste": {
+      const text = document.getElementById("paste-box")?.value || ""
+      void withBusy(async () => {
+        await forgetHandle()
+        await ingest(text, "Pasted CSV")
+      })
+      break
+    }
     case "mode":
       state.mode = button.dataset.mode
       prefSet("daybook-mode", state.mode)
@@ -196,6 +224,18 @@ function onClick(event) {
       break
     case "month-all":
       toggleAllMonths()
+      break
+    case "pick-month":
+      if (!state.ledger.rows.length) break
+      state.sheet = "months"
+      state.confirm = null
+      render({ keepScroll: true })
+      break
+    case "month-set":
+      state.month = button.dataset.month || monthsIn(state.ledger.rows).at(-1) || "all"
+      clearFilters()
+      state.sheet = null
+      render()
       break
     case "category":
       state.category = button.dataset.key
@@ -238,7 +278,9 @@ function onClick(event) {
       if (state.pending) {
         const pending = state.pending
         state.pending = null
-        commit(pending.rows, pending.fileName, pending.diff, pending.skipped)
+        void commit(pending.rows, pending.fileName, pending.diff, pending.skipped, {
+          fileCount: pending.fileRows?.length,
+        })
       }
       break
     case "cancel-pending":
@@ -283,9 +325,27 @@ function closeSheet() {
 
 function shiftMonth(dir) {
   const months = monthsIn(state.ledger.rows)
-  if (!months.length || state.month === "all") return
-  const next = months.indexOf(state.month) + dir
-  if (next < 0 || next >= months.length) return
+  if (months.length < 2) {
+    toast(dir < 0 ? "No earlier month in this ledger." : "No later month in this ledger.")
+    return
+  }
+  if (state.month === "all") {
+    if (dir > 0) {
+      toast("No later month in this ledger.")
+      return
+    }
+    state.month = months.at(-1)
+    clearFilters()
+    render()
+    return
+  }
+  let index = months.indexOf(state.month)
+  if (index < 0) index = months.length - 1
+  const next = index + dir
+  if (next < 0 || next >= months.length) {
+    toast(dir < 0 ? "No earlier month in this ledger." : "No later month in this ledger.")
+    return
+  }
   state.month = months[next]
   clearFilters()
   render()
@@ -305,41 +365,207 @@ function clearFilters() {
   state.limit = 200
 }
 
-async function readFile(file) {
-  state.busy = true
+async function readFile(file, opts = {}) {
+  await withBusy(async () => {
+    try {
+      if (opts.forgetHandle) await forgetHandle()
+      const text = await file.text()
+      await ingest(text, file.name)
+    } catch {
+      toast("Couldn't read that file.")
+    }
+  })
+}
+
+async function takeDrop(event, file) {
+  const item = [...(event.dataTransfer?.items || [])].find((entry) => entry.kind === "file")
+  let handle = null
+  if (item && typeof item.getAsFileSystemHandle === "function") {
+    try {
+      const picked = await item.getAsFileSystemHandle()
+      if (picked?.kind === "file") handle = picked
+    } catch {
+      handle = null
+    }
+  }
+  await withBusy(async () => {
+    if (handle) await rememberHandle(handle)
+    else await forgetHandle()
+    try {
+      const text = await file.text()
+      await ingest(text, file.name)
+    } catch {
+      toast("Couldn't read that file.")
+    }
+  })
+}
+
+async function pick() {
+  if (state.busy) return
+  if (typeof window.showOpenFilePicker === "function") {
+    try {
+      const [handle] = await window.showOpenFilePicker({
+        multiple: false,
+        excludeAcceptAllOption: false,
+        types: [
+          {
+            description: "CSV",
+            accept: {
+              "text/csv": [".csv"],
+              "text/plain": [".csv", ".txt"],
+            },
+          },
+        ],
+      })
+      await withBusy(async () => {
+        await rememberHandle(handle)
+        const file = await handle.getFile()
+        await ingest(await file.text(), file.name)
+      })
+      return
+    } catch (error) {
+      if (error && error.name === "AbortError") return
+    }
+  }
+  fileInput.click()
+}
+
+async function refreshFile() {
+  const handle = state.fileHandle
+  if (!handle || typeof handle.getFile !== "function" || typeof handle.requestPermission !== "function") {
+    void pick()
+    return
+  }
+  let perm
   try {
-    const text = await file.text()
-    await ingest(text, file.name)
+    perm = await handle.requestPermission({ mode: "read" })
   } catch {
-    toast("Couldn't read that file.")
+    void pick()
+    return
+  }
+  if (perm !== "granted") {
+    toast("Allow access to refresh this file, or choose it again.")
+    return
+  }
+  state.canRefreshFile = false
+  await withBusy(async () => {
+    try {
+      const file = await handle.getFile()
+      await ingest(await file.text(), file.name)
+    } catch {
+      toast("Couldn't refresh that file. Choose it again.")
+      await forgetHandle()
+    }
+  })
+}
+
+async function refreshSavedFile() {
+  const handle = state.fileHandle
+  if (!handle || typeof handle.getFile !== "function" || typeof handle.queryPermission !== "function") return
+  if (refreshing || state.busy || state.pending || state.sheet) return
+  const epoch = refreshEpoch
+  refreshing = true
+  try {
+    let perm
+    try {
+      perm = await handle.queryPermission({ mode: "read" })
+    } catch {
+      return
+    }
+    if (epoch !== refreshEpoch) return
+    if (perm !== "granted") {
+      if (!state.canRefreshFile) {
+        state.canRefreshFile = true
+        render({ keepScroll: true })
+      }
+      return
+    }
+    if (state.canRefreshFile) state.canRefreshFile = false
+    if (state.busy || state.pending || state.sheet) return
+    try {
+      const file = await handle.getFile()
+      const text = await file.text()
+      if (epoch !== refreshEpoch || state.busy || state.pending || state.sheet) return
+      await ingest(text, file.name, { auto: true, epoch })
+    } catch {
+      if (epoch === refreshEpoch && !state.canRefreshFile) {
+        state.canRefreshFile = true
+        render({ keepScroll: true })
+      }
+    }
   } finally {
-    state.busy = false
-    fileInput.value = ""
+    refreshing = false
   }
 }
 
-async function ingest(text, fileName) {
+async function rememberHandle(handle) {
+  state.fileHandle = handle
+  state.canRefreshFile = false
+  try {
+    await saveFileHandle(handle)
+  } catch {
+    /* this browser cannot store a file handle; the saved ledger still remains */
+  }
+}
+
+async function forgetHandle() {
+  state.fileHandle = null
+  state.canRefreshFile = false
+  await clearFileHandle()
+}
+
+async function withBusy(fn) {
+  if (state.busy) return
+  state.busy = true
+  render({ keepScroll: true })
+  try {
+    await fn()
+  } finally {
+    state.busy = false
+    fileInput.value = ""
+    render({ keepScroll: true })
+  }
+}
+
+async function ingest(text, fileName, opts = {}) {
   const parsed = parseLedger(text)
   if (!parsed.ok) {
-    toast(parsed.error)
+    if (!opts.auto) toast(parsed.error)
     return
   }
   if (!parsed.rows.length) {
-    toast("No transactions in that file. The ledger was left as-is.")
+    if (!opts.auto) toast("No transactions in that file. The ledger was left as-is.")
     return
   }
   const prev = state.ledger?.source === "file" ? state.ledger.rows : []
-  const diff = diffRows(prev, parsed.rows)
-  if (prev.length && parsed.rows.length < prev.length && diff.removed > 0) {
-    state.pending = { rows: parsed.rows, fileName, diff, skipped: parsed.skipped }
+  const merged = mergeByMonth(prev, parsed.rows)
+  const diff = diffRows(prev, merged)
+  if (opts.auto && (opts.epoch !== refreshEpoch || (diff.added === 0 && diff.removed === 0))) return
+  if (!opts.auto && prev.length && merged.length < prev.length && diff.removed > 0) {
+    state.pending = {
+      rows: merged,
+      fileRows: parsed.rows,
+      fileName,
+      diff,
+      skipped: parsed.skipped,
+    }
     state.sheet = "import"
     render({ keepScroll: true })
     return
   }
-  await commit(parsed.rows, fileName, diff, parsed.skipped)
+  await commit(merged, fileName, diff, parsed.skipped, {
+    keepPlace: Boolean(opts.auto),
+    fileCount: parsed.rows.length,
+    epoch: opts.epoch,
+  })
 }
 
-async function commit(rows, fileName, diff, skipped) {
+async function commit(rows, fileName, diff, skipped, opts = {}) {
+  await exclusive(() => applyCommit(rows, fileName, diff, skipped, opts))
+}
+
+async function applyCommit(rows, fileName, diff, skipped, opts) {
+  if (opts.epoch != null && opts.epoch !== refreshEpoch) return
   const prev = state.ledger?.source === "file" ? state.ledger.rows : []
   const ledger = {
     version: 1,
@@ -352,26 +578,48 @@ async function commit(rows, fileName, diff, skipped) {
   let stored = true
   try {
     await saveLedger(ledger)
+    try {
+      if (navigator.storage?.persist) await navigator.storage.persist()
+    } catch {
+      /* persistence is a hint, not required */
+    }
   } catch {
     stored = false
   }
   prefSet("daybook-cleared", "0")
   state.ledger = { ...ledger, source: "file" }
   state.newIds = prev.length ? markNew(prev, rows) : new Set()
-  state.pending = null
-  state.sheet = null
-  state.confirm = null
-  state.month = monthsIn(rows).at(-1) || "all"
-  state.tab = "home"
-  state.q = ""
-  state.kind = "all"
-  clearFilters()
-  render()
-  const message = messageFor(diff, rows.length, skipped?.length || 0)
+  if (opts.keepPlace) {
+    const months = monthsIn(rows)
+    if (state.month !== "all" && !months.includes(state.month)) state.month = months.at(-1) || "all"
+  } else {
+    state.pending = null
+    state.sheet = null
+    state.confirm = null
+    state.month = monthsIn(rows).at(-1) || "all"
+    state.tab = "home"
+    state.q = ""
+    state.kind = "all"
+    clearFilters()
+  }
+  render(opts.keepPlace ? { keepScroll: true } : undefined)
+  const kept = Math.max(0, rows.length - (opts.fileCount ?? rows.length))
+  const message = messageFor(diff, rows.length, skipped?.length || 0, kept)
   toast(stored ? message : `${message}. It may not be here next time.`)
 }
 
 async function doClear() {
+  refreshEpoch += 1
+  const epoch = refreshEpoch
+  state.fileHandle = null
+  state.canRefreshFile = false
+  await exclusive(async () => {
+    if (epoch !== refreshEpoch) return
+    await finishClear()
+  })
+}
+
+async function finishClear() {
   let stored = true
   try {
     await clearLedger()
@@ -392,16 +640,17 @@ async function doClear() {
   toast(stored ? "Removed from this phone." : "Couldn't remove the saved copy.")
 }
 
-function messageFor(diff, count, skippedCount) {
+function messageFor(diff, count, skippedCount, kept) {
   const noun = count === 1 ? "transaction" : "transactions"
   const skip = skippedCount ? ` · ${skippedCount} skipped` : ""
+  const hold = kept ? " · earlier months kept" : ""
   if (!diff || diff.prevCount === 0) return `Imported ${count} ${noun}${skip}`
   if (diff.added === 0 && diff.removed === 0) return `Already up to date · ${count} ${noun}${skip}`
-  if (diff.appended != null && diff.removed === 0) return `Added ${diff.appended} new · ${count} ${noun}${skip}`
+  if (diff.appended != null && diff.removed === 0) return `Added ${diff.appended} new · ${count} ${noun}${skip}${hold}`
   const parts = []
   if (diff.added) parts.push(`${diff.added} added`)
   if (diff.removed) parts.push(`${diff.removed} removed`)
-  return `Updated · ${parts.join(", ")} · ${count} ${noun}${skip}`
+  return `Updated · ${parts.join(", ")} · ${count} ${noun}${skip}${hold}`
 }
 
 function render(opts = {}) {
@@ -452,6 +701,7 @@ function shell() {
 
 function header(rows) {
   const months = monthsIn(rows)
+  const canRefresh = Boolean(state.canRefreshFile && state.fileHandle && typeof state.fileHandle.getFile === "function")
   return el(
     "header",
     { class: "top" },
@@ -459,7 +709,7 @@ function header(rows) {
       "div",
       { class: "top-row" },
       el("h1", { class: "brand" }, el("button", { class: "brand-btn", "data-act": "ledger" }, "Daybook")),
-      el("button", { class: "update", "data-act": "update" }, "Update"),
+      el("button", { class: "update", "data-act": canRefresh ? "refresh-file" : "update" }, canRefresh ? "Refresh" : "Update"),
     ),
     months.length ? monthBar(months) : null,
     statusLine(),
@@ -468,8 +718,9 @@ function header(rows) {
 
 function monthBar(months) {
   const index = months.indexOf(state.month)
-  const prevOff = state.month === "all" || index <= 0
+  const prevOff = state.month !== "all" && (index <= 0 || months.length < 2)
   const nextOff = state.month === "all" || index < 0 || index >= months.length - 1
+  const label = state.month === "all" ? "All months" : formatMonth(state.month)
   return el(
     "div",
     { class: "monthbar" },
@@ -477,7 +728,7 @@ function monthBar(months) {
       "button",
       {
         class: "iconbtn",
-        "data-act": prevOff ? "noop" : "month-prev",
+        "data-act": "month-prev",
         "aria-label": "Previous month",
         "aria-disabled": prevOff ? "true" : "false",
       },
@@ -486,7 +737,17 @@ function monthBar(months) {
     el(
       "div",
       { class: "month-copy" },
-      el("div", { class: "month-label", id: "month-label" }, state.month === "all" ? "All months" : formatMonth(state.month)),
+      el(
+        "button",
+        {
+          class: "month-label",
+          id: "month-label",
+          "data-act": "pick-month",
+          "aria-haspopup": "dialog",
+          "aria-label": `Choose month, ${label}`,
+        },
+        label,
+      ),
       months.length > 1
         ? el(
             "button",
@@ -499,7 +760,7 @@ function monthBar(months) {
       "button",
       {
         class: "iconbtn",
-        "data-act": nextOff ? "noop" : "month-next",
+        "data-act": "month-next",
         "aria-label": "Next month",
         "aria-disabled": nextOff ? "true" : "false",
       },
@@ -740,11 +1001,20 @@ function activity() {
       : null,
     shown.length
       ? el("div", { class: "feed" }, ...shown.flatMap(dayGroup))
-      : el("div", { class: "empty" }, el("h2", {}, "Nothing matches"), el("p", {}, "Try another search, or clear the filters.")),
+      : el(
+          "div",
+          { class: "empty" },
+          el("h2", {}, activityNarrowed() ? "Nothing matches" : "Nothing in this month"),
+          el("p", {}, activityNarrowed() ? "Try another search, or clear the filters." : "Use the arrows, or tap the month name to choose another."),
+        ),
     rows.length > used
       ? el("button", { class: "more", "data-act": "more" }, `Show more · ${rows.length - used} left`)
       : null,
   )
+}
+
+function activityNarrowed() {
+  return Boolean(state.q || state.category || state.bank || state.kind !== "all")
 }
 
 function kindButton(kind, label) {
@@ -872,7 +1142,7 @@ function emptyState() {
     { class: "empty hero-empty" },
     el("div", { class: "mark", "aria-hidden": "true" }),
     el("h2", {}, "No statement on this phone yet"),
-    el("p", {}, "Choose the CSV you keep adding to. Each time it grows, tap Update and choose it again. The file stays on this phone."),
+    el("p", {}, "Choose the CSV you keep adding to. Daybook stores the ledger on this phone and shows that same copy next time you open it. When the file changes, tap Update."),
     el("button", { class: "update", "data-act": "update" }, "Choose CSV"),
     el("button", { class: "textbtn", "data-act": "show-sample" }, "Preview with sample numbers"),
   )
@@ -912,6 +1182,7 @@ function sheet() {
   if (state.sheet === "import") return overlay(state.pending ? replaceSheet() : importSheet())
   if (state.sheet === "detail") return overlay(detailSheet())
   if (state.sheet === "ledger") return overlay(ledgerSheet())
+  if (state.sheet === "months") return overlay(monthSheet())
   return null
 }
 
@@ -920,13 +1191,22 @@ function overlay(content) {
 }
 
 function importSheet() {
+  const canRefresh = Boolean(state.fileHandle && typeof state.fileHandle.getFile === "function")
+  const fileName = state.ledger.source === "file" ? state.ledger.fileName : "last file"
   return el(
     "div",
     {},
     sheetHead("Update statement"),
-    el("p", { class: "sheet-copy" }, "Choose the CSV you keep adding to. Daybook reads it here and stores the ledger on this phone. It is not uploaded."),
-    el("p", { class: "sheet-copy" }, "When the file grows, choose it again. The newest copy replaces what is saved here. Dates are read as day, month, then year."),
-    el("button", { class: "update wide", "data-act": "pick", "data-autofocus": "true" }, state.busy ? "Reading…" : "Choose CSV"),
+    el("p", { class: "sheet-copy" }, "Daybook keeps the ledger on this phone and shows it the next time you open the app. It is not uploaded."),
+    el("p", { class: "sheet-copy" }, "Choose the CSV again when it changes. Months in that file are updated. Months the file leaves out stay as they were. Dates are read as day, month, then year."),
+    canRefresh
+      ? el("button", { class: "update wide", "data-act": "refresh-file", "data-autofocus": "true" }, state.busy ? "Reading…" : `Refresh ${fileName}`)
+      : null,
+    el(
+      "button",
+      { class: canRefresh ? "quiet-btn wide" : "update wide", "data-act": "pick", "data-autofocus": canRefresh ? null : "true" },
+      state.busy ? "Reading…" : "Choose CSV",
+    ),
     el(
       "details",
       { class: "paste" },
@@ -940,14 +1220,71 @@ function importSheet() {
 
 function replaceSheet() {
   const pending = state.pending
+  const fileMonths = new Set((pending.fileRows || []).map((row) => row.date.slice(0, 7)))
+  const kept = pending.rows.filter((row) => !fileMonths.has(row.date.slice(0, 7))).length
+  const dropping = pending.diff.removed
+  const noun = dropping === 1 ? "transaction" : "transactions"
   return el(
     "div",
     {},
-    sheetHead("This file is smaller"),
-    el("p", { class: "sheet-copy" }, `${pending.fileName} has ${pending.rows.length} transactions and drops ${pending.diff.removed} that are on this phone now. Importing replaces the ledger.`),
-    el("p", { class: "sheet-copy" }, "An appended statement is usually longer, not shorter."),
-    el("div", { class: "sheet-actions" }, el("button", { class: "update", "data-act": "confirm-replace", "data-autofocus": "true" }, "Replace ledger"), el("button", { class: "quiet-btn", "data-act": "cancel-pending" }, "Keep current")),
+    sheetHead(kept ? "This file is missing rows" : "This file is smaller"),
+    el(
+      "p",
+      { class: "sheet-copy" },
+      kept
+        ? `${pending.fileName} drops ${dropping} ${noun} in the months it includes. ${kept} from other months stay on this phone.`
+        : `${pending.fileName} has ${pending.fileRows.length} transactions and drops ${dropping} that are on this phone now. Importing replaces the ledger.`,
+    ),
+    kept ? null : el("p", { class: "sheet-copy" }, "An appended statement is usually longer, not shorter."),
+    el(
+      "div",
+      { class: "sheet-actions" },
+      el("button", { class: "update", "data-act": "confirm-replace", "data-autofocus": "true" }, kept ? "Update these months" : "Replace ledger"),
+      el("button", { class: "quiet-btn", "data-act": "cancel-pending" }, "Keep current"),
+    ),
   )
+}
+
+function monthSheet() {
+  const months = [...monthsIn(state.ledger.rows)].reverse()
+  return el(
+    "div",
+    {},
+    sheetHead("Months"),
+    el(
+      "p",
+      { class: "sheet-copy" },
+      months.length > 1 ? "The arrows move one month at a time. Tap a month to jump to it." : "This ledger only has one month so far. Import an earlier file and it stays here too.",
+    ),
+    el(
+      "div",
+      { class: "month-list" },
+      ...months.map((month) => monthOption(month, formatMonth(month), monthCount(month))),
+      months.length > 1 ? monthOption("all", "All months", String(state.ledger.rows.length)) : null,
+    ),
+  )
+}
+
+function monthOption(month, label, count) {
+  const selected = state.month === month
+  return el(
+    "button",
+    {
+      class: "month-option",
+      "data-act": "month-set",
+      "data-month": month,
+      "aria-selected": selected ? "true" : "false",
+      "data-autofocus": selected ? "true" : null,
+    },
+    el("span", {}, label),
+    el("span", { class: "month-option-count" }, count),
+  )
+}
+
+function monthCount(month) {
+  const count = state.ledger.rows.filter((row) => row.date.startsWith(month)).length
+  if (!count) return "Nothing"
+  return String(count)
 }
 
 function detailSheet() {
@@ -996,7 +1333,7 @@ function ledgerSheet() {
           ledger.importedAt ? el("p", { class: "sheet-copy" }, `Updated ${formatWhen(ledger.importedAt)}`) : null,
         )
       : el("p", { class: "sheet-copy" }, ledger.source === "sample" ? "No statement is saved yet. The numbers on screen are a sample." : "No statement is saved yet."),
-    el("p", { class: "sheet-copy" }, "The ledger is stored in this browser, on this phone. It is not uploaded. When you add rows to the CSV, tap Update and choose that same file."),
+    el("p", { class: "sheet-copy" }, "The ledger is stored in this browser, on this phone, and loads again when you reopen Daybook. It is not uploaded. When the CSV changes, tap Update. Months missing from the new file are kept."),
     ledger.skippedCount
       ? el(
           "div",
