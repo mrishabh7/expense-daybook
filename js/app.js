@@ -1,6 +1,6 @@
-import { parseLedger, diffRows, markNew, mergeByMonth, textFromLaunchHash, withoutMonths } from "./csv.js"
+import { parseAmount, parseLedger, diffRows, markNew, mergeByMonth, textFromLaunchHash, withoutMonths } from "./csv.js"
 import { loadLedger, saveLedger, clearLedger, loadFileHandle, saveFileHandle, clearFileHandle } from "./store.js"
-import { summarize, byBank, monthsIn, sortedDesc, groupByDay } from "./stats.js"
+import { summarize, byBank, monthsIn, sortedDesc, groupByDay, ruleSplit } from "./stats.js"
 import {
   formatINR,
   inrParts,
@@ -50,6 +50,9 @@ const state = {
   fileHandle: null,
   canRefreshFile: false,
   dropMonth: null,
+  salaries: {},
+  salaryMonth: null,
+  salaryEdit: [],
 }
 
 let refreshing = false
@@ -84,6 +87,7 @@ async function init() {
   const mode = prefGet("daybook-mode")
   if (mode === "all" || mode === "spending") state.mode = mode
   state.installHidden = prefGet("daybook-install-hide") === "1"
+  state.salaries = readSalaries()
   const months = monthsIn(state.ledger.rows)
   state.month = months.at(-1) || "all"
   bind()
@@ -171,6 +175,17 @@ function onKey(event) {
 }
 
 function onInput(event) {
+  const field = event.target.dataset.field
+  const id = event.target.dataset.salary
+  if (field && id) {
+    const person = state.salaryEdit.find((item) => item.id === id)
+    if (!person) return
+    if (field === "name") person.name = event.target.value
+    if (field === "amount") person.text = event.target.value
+    rememberSalaries()
+    render({ keepScroll: true, keepFocus: true })
+    return
+  }
   if (event.target.id !== "q") return
   state.q = event.target.value
   state.limit = 200
@@ -327,6 +342,16 @@ function onClick(event) {
       state.sheet = null
       state.tab = "home"
       render()
+      break
+    case "add-salary":
+      state.salaryEdit.push(blankPerson())
+      render({ keepScroll: true })
+      break
+    case "remove-salary":
+      state.salaryEdit = state.salaryEdit.filter((person) => person.id !== button.dataset.id)
+      if (!state.salaryEdit.length) state.salaryEdit.push(blankPerson())
+      rememberSalaries()
+      render({ keepScroll: true })
       break
     case "hide-install":
       state.installHidden = true
@@ -727,6 +752,7 @@ function messageFor(diff, count, skippedCount, kept) {
 }
 
 function render(opts = {}) {
+  ensureSalaryEdit()
   const main = document.getElementById("main")
   const scroll = opts.keepScroll ? main?.scrollTop ?? 0 : 0
   const focusId = opts.keepFocus ? document.activeElement?.id : null
@@ -860,6 +886,83 @@ function body() {
   return home()
 }
 
+const SALARY_KEY = "daybook-salaries"
+let salarySeq = 1
+
+function readSalaries() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(SALARY_KEY) || "{}")
+    return parsed && typeof parsed === "object" ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function writeSalaries() {
+  try {
+    localStorage.setItem(SALARY_KEY, JSON.stringify(state.salaries))
+  } catch {
+    /* private mode can refuse storage */
+  }
+}
+
+function blankPerson() {
+  salarySeq += 1
+  return { id: `s${salarySeq}`, name: "", text: "" }
+}
+
+function personPaise(person) {
+  return parseAmount(person?.text) || 0
+}
+
+function peoplePaise(people) {
+  return (people || []).reduce((total, person) => total + personPaise(person), 0)
+}
+
+function carriedPeople(month) {
+  const keys = Object.keys(state.salaries)
+    .filter((key) => /^\d{4}-\d{2}$/.test(key) && state.salaries[key]?.length)
+    .sort()
+  const prior = [...keys].reverse().find((key) => key < month)
+  if (!prior) return []
+  return state.salaries[prior].map((person) => ({ id: blankPerson().id, name: person.name, text: person.text }))
+}
+
+function ensureSalaryEdit() {
+  if (state.salaryMonth === state.month) return
+  state.salaryMonth = state.month
+  if (state.month === "all") {
+    state.salaryEdit = []
+    return
+  }
+  const saved = state.salaries[state.month]
+  if (saved?.length) {
+    state.salaryEdit = saved.map((person) => ({ ...person }))
+    return
+  }
+  const carried = carriedPeople(state.month)
+  state.salaryEdit = carried.length ? carried : [blankPerson()]
+}
+
+function rememberSalaries() {
+  if (!state.month || state.month === "all") return
+  const kept = state.salaryEdit.filter((person) => person.name.trim() || personPaise(person) > 0)
+  if (kept.length) state.salaries[state.month] = kept.map((person) => ({ id: person.id, name: person.name, text: person.text }))
+  else delete state.salaries[state.month]
+  writeSalaries()
+}
+
+function monthSalaryPaise(month) {
+  const saved = state.salaries[month]
+  if (saved?.length) return peoplePaise(saved)
+  return peoplePaise(carriedPeople(month))
+}
+
+function viewSalaryPaise() {
+  if (state.month !== "all") return peoplePaise(state.salaryEdit)
+  return monthsIn(state.ledger.rows).reduce((total, month) => total + monthSalaryPaise(month), 0)
+}
+
 function home() {
   const sum = summarize(state.ledger.rows, state.month, state.mode)
   const anyInvested = state.ledger.rows.some((row) => row.invested)
@@ -878,12 +981,94 @@ function home() {
       sparkline(sum),
       sum.count ? statsRow(sum) : el("p", { class: "quiet" }, "Nothing in this view."),
     ),
+    ruleBlock(),
     sum.categories.length ? categoryBlock("Where it went", sum.categories, sum.totalPaise) : null,
     state.mode === "spending" && sum.investedPaise
       ? categoryBlock("Invested", sum.investedCategories, sum.investedPaise, "Kept out of Spent.")
       : null,
     recent.length ? recentBlock(recent, sum.period.length > recent.length) : null,
   )
+}
+
+function ruleBlock() {
+  const rows = state.ledger.rows.filter((row) => state.month === "all" || row.date.startsWith(state.month))
+  const salary = viewSalaryPaise()
+  const rule = ruleSplit(rows, salary)
+  return el(
+    "section",
+    { class: "section rule" },
+    el("h2", {}, "50 / 30 / 20"),
+    state.month === "all"
+      ? el("p", { class: "hint" }, salary ? `Salary across these months ${formatINR(salary)}` : "Open one month to enter each salary.")
+      : salaryEditor(salary),
+    ...rule.parts.map((part) => ruleLine(part)),
+    rule.otherPaise ? el("p", { class: "hint" }, `${formatINR(rule.otherPaise)} is not in these three groups.`) : null,
+  )
+}
+
+function salaryEditor(total) {
+  return el(
+    "div",
+    { class: "salary" },
+    el("div", { class: "salary-list" }, ...state.salaryEdit.map(salaryRow)),
+    el("button", { class: "textbtn", "data-act": "add-salary" }, "Add person"),
+    el("p", { class: "salary-total num", id: "salary-total" }, `Total ${formatINR(total)}`),
+  )
+}
+
+function salaryRow(person) {
+  return el(
+    "div",
+    { class: "salary-row" },
+    el("input", {
+      id: `earn-name-${person.id}`,
+      type: "text",
+      value: person.name,
+      placeholder: "Name",
+      "data-salary": person.id,
+      "data-field": "name",
+      "aria-label": "Earner",
+      autocomplete: "off",
+    }),
+    el("input", {
+      id: `earn-amt-${person.id}`,
+      type: "text",
+      inputmode: "decimal",
+      value: person.text,
+      placeholder: "Salary",
+      "data-salary": person.id,
+      "data-field": "amount",
+      "aria-label": "Salary",
+      autocomplete: "off",
+    }),
+    state.salaryEdit.length > 1
+      ? el("button", { class: "textbtn salary-remove", "data-act": "remove-salary", "data-id": person.id, "aria-label": "Remove earner" }, "Remove")
+      : null,
+  )
+}
+
+function ruleLine(part) {
+  const width = part.pct == null ? 0 : Math.max(0, Math.min(100, part.pct))
+  const tone = ruleTone(part)
+  const detail = part.pct == null ? "Add salary to compare" : `${part.pct}% of salary · target ${part.target}%`
+  return el(
+    "div",
+    { class: "rule-line" },
+    el(
+      "div",
+      { class: "rule-top" },
+      el("span", {}, `${part.label} ${part.target}%`),
+      el("span", { class: `num ${tone}` }, formatINR(part.paise)),
+    ),
+    el("div", { class: "rule-track", "aria-hidden": "true" }, el("span", { class: tone, style: `--w:${width}%` })),
+    el("p", { class: `rule-meta ${tone}` }, detail),
+  )
+}
+
+function ruleTone(part) {
+  if (part.pct == null) return ""
+  if (part.key === "investing") return part.pct >= part.target ? "rule-ok" : "rule-short"
+  return part.pct <= part.target ? "rule-ok" : "rule-over"
 }
 
 function sampleBanner() {
