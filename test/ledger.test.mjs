@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { diffRows, markNew, mergeByMonth, parseAmount, parseDate, parseLedger, withoutMonths } from "../js/csv.js"
+import { diffRows, markNew, mergeByMonth, parseAmount, parseDate, parseLedger, textFromLaunchHash, withoutMonths } from "../js/csv.js"
 import { formatDay, formatINR } from "../js/format.js"
 import { sampleCsv } from "../js/sample.js"
 import { daySpan, monthsIn, summarize } from "../js/stats.js"
@@ -119,6 +119,18 @@ test("importing one month keeps the other months", () => {
   const replaced = mergeByMonth(merged, full)
   assert.equal(replaced.length, 2)
   assert.equal(replaced.some((row) => row.merchant === "Cafe"), false)
+})
+
+test("a refresh link carries the csv and then can be discarded", () => {
+  const csv = "Amount,Date,Merchant\n10,01-12-2026,Cafe\n"
+  const b64 = Buffer.from(csv, "utf8").toString("base64")
+  const linked = textFromLaunchHash(`#b64=${encodeURIComponent(b64)}`)
+  assert.equal(linked.ok, true)
+  assert.equal(linked.text, csv)
+  const plain = textFromLaunchHash(`#import=${encodeURIComponent(csv)}`)
+  assert.equal(plain.text, csv)
+  assert.equal(textFromLaunchHash("#home"), null)
+  assert.equal(textFromLaunchHash("#b64=").ok, false)
 })
 
 test("one month can be removed without the others", () => {
