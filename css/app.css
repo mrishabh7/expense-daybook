@@ -209,6 +209,35 @@ main {
   font-size: 14px;
 }
 .note .textbtn { font-size: 14px; text-align: left; }
+.salary { margin-top: 4px; }
+.salary-list { display: flex; flex-direction: column; gap: 8px; }
+.salary-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+.salary-row input {
+  width: 100%;
+  min-height: 40px;
+  font-size: 16px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  padding: 8px 10px;
+}
+.salary-remove { margin: 0; }
+.salary-total { margin: 10px 0 0; font-family: var(--serif); font-size: 28px; letter-spacing: -0.03em; }
+.rule-line { margin-top: 14px; }
+.rule-top { display: flex; justify-content: space-between; gap: 12px; font-weight: 720; }
+.rule-track {
+  height: 6px;
+  margin-top: 6px;
+  border-radius: 99px;
+  background: rgba(36, 28, 21, 0.08);
+  overflow: hidden;
+}
+.rule-track > span { display: block; height: 100%; width: var(--w); border-radius: inherit; background: var(--muted); }
+.rule-track > span.rule-ok { background: var(--olive); }
+.rule-track > span.rule-over, .rule-track > span.rule-short { background: var(--stamp); }
+.rule-meta { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+.rule-ok { color: var(--olive); }
+.rule-over, .rule-short { color: var(--stamp); }
 .segment {
   display: grid;
   grid-template-columns: 1fr 1fr;

@@ -151,6 +151,37 @@ export function sortedDesc(rows) {
   return [...rows].sort((a, b) => b.date.localeCompare(a.date) || b.index - a.index)
 }
 
+const INVESTING = /\binvest|\bmutual|\bnps\b|\bsip\b|\bppf\b|\bstock|\bgold\b|\bsgb\b/
+const WANTS = /\btransport|\buber\b|\bola\b|\bcab\b|\bfuel\b|\bpetrol\b|\bmetro\b|\bdining\b|\brestaurant\b|\bcafe\b|\bshop\b|\bentertain|\bmovie|\bgym\b|\bpersonal care\b|\bott\b/
+const NEEDS = /\brent\b|\belectric|\bpower\b|\butilit|\bgrocer|\bkirana\b|\bmainten|\brepair\b|\bhealth|\bmedic|\bpharma|\bhospital|\beducat|\bschool\b|\btuition\b|\binsurance\b|\bwifi\b|\bbroadband\b|\bwater\b|\bgas\b|\bemi\b|\bloan\b/
+
+export function bucketFor(row) {
+  const category = `${row?.category || ""} ${row?.categoryKey || ""}`.toLowerCase()
+  if (row?.invested || INVESTING.test(category)) return "investing"
+  if (WANTS.test(category)) return "wants"
+  if (NEEDS.test(category)) return "needs"
+  return "other"
+}
+
+export function ruleSplit(rows, salaryPaise) {
+  const totals = { needs: 0, investing: 0, wants: 0, other: 0 }
+  for (const row of rows || []) {
+    const key = bucketFor(row)
+    totals[key] += row.paise
+  }
+  const salary = salaryPaise > 0 ? salaryPaise : 0
+  const parts = [
+    { key: "needs", label: "Needs", target: 50 },
+    { key: "investing", label: "Investing", target: 30 },
+    { key: "wants", label: "Wants", target: 20 },
+  ].map((part) => {
+    const paise = totals[part.key]
+    const pct = salary > 0 ? Math.round((paise / salary) * 100) : null
+    return { ...part, paise, pct }
+  })
+  return { parts, otherPaise: totals.other, salaryPaise: salary }
+}
+
 export function groupByDay(rows) {
   const groups = []
   for (const row of sortedDesc(rows)) {

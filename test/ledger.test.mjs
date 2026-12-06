@@ -3,7 +3,7 @@ import test from "node:test"
 import { diffRows, markNew, mergeByMonth, parseAmount, parseDate, parseLedger, textFromLaunchHash, withoutMonths } from "../js/csv.js"
 import { formatDay, formatINR } from "../js/format.js"
 import { sampleCsv } from "../js/sample.js"
-import { daySpan, monthsIn, summarize } from "../js/stats.js"
+import { bucketFor, daySpan, monthsIn, ruleSplit, summarize } from "../js/stats.js"
 
 test("dates are day, then month", () => {
   assert.equal(parseDate("01-12-2026"), "2026-12-01")
@@ -119,6 +119,31 @@ test("importing one month keeps the other months", () => {
   const replaced = mergeByMonth(merged, full)
   assert.equal(replaced.length, 2)
   assert.equal(replaced.some((row) => row.merchant === "Cafe"), false)
+})
+
+test("needs, investing, and wants follow 50 30 20 of salary", () => {
+  const row = (category, rupees, invested = false) => ({
+    category,
+    categoryKey: category.toLowerCase(),
+    invested,
+    paise: rupees * 100,
+  })
+  assert.equal(bucketFor(row("Groceries", 1)), "needs")
+  assert.equal(bucketFor(row("Rent", 1)), "needs")
+  assert.equal(bucketFor(row("Child's Education", 1)), "needs")
+  assert.equal(bucketFor(row("Dining Out", 1)), "wants")
+  assert.equal(bucketFor(row("Transportation", 1)), "wants")
+  assert.equal(bucketFor(row("Entertainment/Movies", 1)), "wants")
+  assert.equal(bucketFor(row("Investments MF", 1, true)), "investing")
+  assert.equal(bucketFor(row("Gifts", 1)), "other")
+  const rule = ruleSplit(
+    [row("Rent", 50000), row("Investments MF", 30000, true), row("Dining Out", 20000), row("Gifts", 5000)],
+    10000000,
+  )
+  assert.equal(rule.parts.find((part) => part.key === "needs").pct, 50)
+  assert.equal(rule.parts.find((part) => part.key === "investing").pct, 30)
+  assert.equal(rule.parts.find((part) => part.key === "wants").pct, 20)
+  assert.equal(rule.otherPaise, 500000)
 })
 
 test("a refresh link carries the csv and then can be discarded", () => {
