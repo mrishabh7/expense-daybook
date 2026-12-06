@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { diffRows, markNew, mergeByMonth, parseAmount, parseDate, parseLedger } from "../js/csv.js"
+import { diffRows, markNew, mergeByMonth, parseAmount, parseDate, parseLedger, withoutMonths } from "../js/csv.js"
 import { formatDay, formatINR } from "../js/format.js"
 import { sampleCsv } from "../js/sample.js"
 import { daySpan, monthsIn, summarize } from "../js/stats.js"
@@ -119,6 +119,15 @@ test("importing one month keeps the other months", () => {
   const replaced = mergeByMonth(merged, full)
   assert.equal(replaced.length, 2)
   assert.equal(replaced.some((row) => row.merchant === "Cafe"), false)
+})
+
+test("one month can be removed without the others", () => {
+  const rows = parseLedger("Amount,Date,Merchant\n10,01-10-2026,October\n20,06-12-2026,December\n30,07-12-2026,December 2\n").rows
+  const left = withoutMonths(rows, ["2026-12"])
+  assert.equal(left.length, 1)
+  assert.equal(left[0].merchant, "October")
+  assert.equal(left[0].id, "r0")
+  assert.deepEqual(monthsIn(left), ["2026-10"])
 })
 
 test("a long ledger can show every month without a bad date", () => {
