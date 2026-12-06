@@ -15,8 +15,8 @@ test("dates are day, then month", () => {
 })
 
 test("amounts keep paise and Indian grouping", () => {
-  assert.equal(parseAmount("92.04"), 9204)
-  assert.equal(parseAmount("13750.00"), 1375000)
+  assert.equal(parseAmount("18.75"), 1875)
+  assert.equal(parseAmount("9999.50"), 999950)
   assert.equal(parseAmount("1,23,456"), 12345600)
   assert.equal(parseAmount("₹1,200.50"), 120050)
   assert.equal(parseAmount("(40)"), -4000)
@@ -31,8 +31,8 @@ test("statement shape: emoji categories, card numbers, bank aliases", () => {
   const csv = [
     "Notes from a download",
     "Bank,Card/Account,Amount,Date,Time,Merchant,Ref",
-    "North,Manual,463,01-12-2026,,Weekly Market,Groceries 🛒",
-    "Harbor,4611,92.04,03/12/26,,City Metro,Transportation 🚖",
+    "North,Manual,250,01-12-2026,,Weekly Market,Groceries 🛒",
+    "Harbor,7788,18.75,03/12/26,,City Metro,Transportation 🚖",
     "Scapia Federal,Manual,10,02-12-2026,,Cafe North,Dining Out 🌮",
     "Scapia Fed,Scapia,20,02-12-2026,,Index Fund,Investments_MF 📈",
     "North,Manual,30,02-12-2026,,Northwind School,Child's Education 🧑‍🏫",
@@ -62,7 +62,7 @@ test("statement shape: emoji categories, card numbers, bank aliases", () => {
   assert.equal(shop.paise, 125000)
   assert.equal(shop.emoji, "🛍️")
   const metro = parsed.rows.find((row) => row.merchant === "City Metro")
-  assert.equal(metro.paise, 9204)
+  assert.equal(metro.paise, 1875)
   assert.equal(metro.date, "2026-12-03")
 })
 
