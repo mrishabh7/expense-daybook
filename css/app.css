@@ -409,19 +409,19 @@ main {
   z-index: 3;
 }
 .tab {
-  height: 30px;
-  min-height: 30px;
+  height: 40px;
+  min-height: 40px;
   display: flex;
   flex-direction: row;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: 6px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1;
   font-weight: 750;
 }
-.tab svg { width: 15px; height: 15px; }
+.tab svg { width: 18px; height: 18px; }
 .tab[aria-selected="true"] { color: var(--stamp); }
 .install {
   flex: none;
@@ -529,7 +529,7 @@ textarea { display: block; margin-top: 10px; min-height: 140px; resize: vertical
 .toast {
   position: fixed;
   left: 50%;
-  bottom: calc(34px + max(0px, var(--safe-bottom) - 18px));
+  bottom: calc(44px + max(0px, var(--safe-bottom) - 18px));
   transform: translateX(-50%) translateY(8px);
   width: min(420px, calc(100% - 32px));
   background: var(--ink);
