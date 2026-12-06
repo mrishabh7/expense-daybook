@@ -1,4 +1,4 @@
-import { parseLedger, diffRows, markNew, mergeByMonth, withoutMonths } from "./csv.js"
+import { parseLedger, diffRows, markNew, mergeByMonth, textFromLaunchHash, withoutMonths } from "./csv.js"
 import { loadLedger, saveLedger, clearLedger, loadFileHandle, saveFileHandle, clearFileHandle } from "./store.js"
 import { summarize, byBank, monthsIn, sortedDesc, groupByDay } from "./stats.js"
 import {
@@ -70,6 +70,8 @@ const fileInput = document.getElementById("file")
 init()
 
 async function init() {
+  const launch = textFromLaunchHash(location.hash)
+  if (launch) history.replaceState(null, "", `${location.pathname}${location.search}`)
   const [saved, handle] = await Promise.all([loadLedger(), loadFileHandle()])
   state.fileHandle = handle && typeof handle.getFile === "function" ? handle : null
   if (ledgerUsable(saved)) {
@@ -86,7 +88,13 @@ async function init() {
   state.month = months.at(-1) || "all"
   bind()
   render()
-  void refreshSavedFile()
+  if (launch?.ok) {
+    const fileName = state.ledger?.source === "file" && state.ledger.fileName ? state.ledger.fileName : "statement.csv"
+    await ingest(launch.text, fileName)
+  } else {
+    if (launch && !launch.ok) toast(launch.error)
+    void refreshSavedFile()
+  }
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register(new URL("../sw.js", import.meta.url)).catch(() => {})
   }
@@ -1208,6 +1216,7 @@ function emptyState() {
     el("div", { class: "mark", "aria-hidden": "true" }),
     el("h2", {}, "No statement on this phone yet"),
     el("p", {}, "Choose the CSV you keep adding to. Daybook stores the ledger on this phone and shows that same copy next time you open it. When the file changes, tap Update."),
+    isIos() ? el("p", {}, "iPhone cannot reopen a file path by itself. Tap Update for the way to refresh that CSV in one tap.") : null,
     el("button", { class: "update", "data-act": "update" }, "Choose CSV"),
     el("button", { class: "textbtn", "data-act": "show-sample" }, "Preview with sample numbers"),
   )
@@ -1256,6 +1265,25 @@ function overlay(content) {
   return el("div", { class: "backdrop", "data-act": "close" }, el("div", { class: "sheet", "data-act": "noop", role: "dialog", "aria-modal": "true", "aria-labelledby": "sheet-title" }, el("div", { class: "handle", "aria-hidden": "true" }), content))
 }
 
+function iphoneRefreshHelp() {
+  if (!isIos()) return null
+  const page = `${location.origin}${location.pathname}`
+  return el(
+    "details",
+    { class: "paste" },
+    el("summary", {}, "Refresh from the file on this iPhone"),
+    el("p", { class: "sheet-copy" }, "Daybook cannot open a path in the Files app when this screen starts. What is already saved here comes back on its own. To pull in new rows from that CSV, make a Shortcut and tap the shortcut."),
+    el(
+      "ol",
+      { class: "steps" },
+      el("li", {}, "New Shortcut. Add Get File, and choose that CSV."),
+      el("li", {}, "Add Base64 Encode."),
+      el("li", {}, `Add Text. Put ${page}#b64= first, then the encoded file, with nothing between them.`),
+      el("li", {}, "Add Open URLs. Add the shortcut to the Home Screen and tap that when you want a refresh."),
+    ),
+  )
+}
+
 function importSheet() {
   const canRefresh = Boolean(state.fileHandle && typeof state.fileHandle.getFile === "function")
   const fileName = state.ledger.source === "file" ? state.ledger.fileName : "last file"
@@ -1265,6 +1293,7 @@ function importSheet() {
     sheetHead("Update statement"),
     el("p", { class: "sheet-copy" }, "Daybook keeps the ledger on this phone and shows it the next time you open the app. It is not uploaded."),
     el("p", { class: "sheet-copy" }, "Choose the CSV again when it changes. Months in that file are updated. Months the file leaves out stay as they were. Dates are read as day, month, then year."),
+    iphoneRefreshHelp(),
     canRefresh
       ? el("button", { class: "update wide", "data-act": "refresh-file", "data-autofocus": "true" }, state.busy ? "Reading…" : `Refresh ${fileName}`)
       : null,

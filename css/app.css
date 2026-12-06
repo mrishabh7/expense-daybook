@@ -501,6 +501,8 @@ main {
 .danger-text { display: block; margin-top: 14px; }
 .paste { margin-top: 16px; }
 .paste summary { font-weight: 750; color: var(--stamp); cursor: pointer; }
+.steps { margin: 8px 0 0; padding-left: 1.2em; color: var(--muted); font-size: 14px; }
+.steps li { margin: 6px 0; }
 textarea { display: block; margin-top: 10px; min-height: 140px; resize: vertical; }
 .detail-amount { margin: 16px 0 0; font-family: var(--serif); font-size: 44px; letter-spacing: -0.03em; }
 .detail-merchant { margin: 4px 0 0; font-size: 20px; font-weight: 720; }

@@ -337,6 +337,37 @@ function reindex(rows) {
     .map((row, index) => ({ ...row, index, id: `r${index}` }))
 }
 
+export function textFromLaunchHash(hash) {
+  const raw = String(hash || "")
+  let mode = ""
+  let body = ""
+  if (raw.startsWith("#b64=")) {
+    mode = "b64"
+    body = raw.slice(5)
+  } else if (raw.startsWith("#import=")) {
+    mode = "text"
+    body = raw.slice(8)
+  } else return null
+  if (!body) return { ok: false, error: "That refresh link was empty." }
+  if (body.length > 6_000_000) return { ok: false, error: "That file is too large to open from a link." }
+  try {
+    const decoded = decodeURIComponent(body)
+    const text = mode === "b64" ? decodeBase64Utf8(decoded) : decoded
+    if (!text.trim()) return { ok: false, error: "That refresh link was empty." }
+    return { ok: true, text }
+  } catch {
+    return { ok: false, error: "Couldn't read that refresh link." }
+  }
+}
+
+function decodeBase64Utf8(value) {
+  const clean = String(value || "").replace(/\s/g, "")
+  const bin = atob(clean)
+  const bytes = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i)
+  return new TextDecoder().decode(bytes)
+}
+
 export function withoutMonths(rows, months) {
   const skip = new Set(months || [])
   return reindex((rows || []).filter((row) => !skip.has(String(row.date || "").slice(0, 7))))
