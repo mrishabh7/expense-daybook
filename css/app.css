@@ -405,21 +405,23 @@ main {
   border-top: 1px solid var(--line);
   background: color-mix(in srgb, var(--paper) 88%, transparent);
   backdrop-filter: blur(16px);
-  padding-bottom: var(--safe-bottom);
+  padding-bottom: max(0px, calc(var(--safe-bottom) - 18px));
   z-index: 3;
 }
 .tab {
-  min-height: 40px;
+  height: 20px;
+  min-height: 20px;
   display: flex;
   flex-direction: row;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 4px;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 11px;
+  line-height: 1;
   font-weight: 750;
 }
-.tab svg { width: 18px; height: 18px; }
+.tab svg { width: 12px; height: 12px; }
 .tab[aria-selected="true"] { color: var(--stamp); }
 .install {
   flex: none;
@@ -527,7 +529,7 @@ textarea { display: block; margin-top: 10px; min-height: 140px; resize: vertical
 .toast {
   position: fixed;
   left: 50%;
-  bottom: calc(48px + var(--safe-bottom));
+  bottom: calc(24px + max(0px, var(--safe-bottom) - 18px));
   transform: translateX(-50%) translateY(8px);
   width: min(420px, calc(100% - 32px));
   background: var(--ink);
