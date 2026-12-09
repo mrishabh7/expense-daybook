@@ -158,6 +158,8 @@ const NEEDS = /\brent\b|\belectric|\bpower\b|\butilit|\bgrocer|\bkirana\b|\bmain
 export function bucketFor(row) {
   const category = `${row?.category || ""} ${row?.categoryKey || ""}`.toLowerCase()
   if (row?.invested || INVESTING.test(category)) return "investing"
+  if (/\bother non[\s-]+essentials?\b/.test(category)) return "wants"
+  if (/\bother essentials?\b/.test(category)) return "needs"
   if (WANTS.test(category)) return "wants"
   if (NEEDS.test(category)) return "needs"
   return "other"
