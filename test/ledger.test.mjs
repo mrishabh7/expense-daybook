@@ -189,3 +189,11 @@ test("semicolon files and a missing header", () => {
   const bad = parseLedger("hello,world\nno,columns\n")
   assert.equal(bad.ok, false)
 })
+
+
+test("other essentials and non-essentials map to the correct budget buckets", () => {
+  assert.equal(bucketFor({ category: "Other Essentials" }), "needs")
+  assert.equal(bucketFor({ category: "Other Non-Essentials" }), "wants")
+  assert.equal(bucketFor({ category: "Other Non Essentials" }), "wants")
+  assert.equal(bucketFor({ category: "Other" }), "other")
+})
