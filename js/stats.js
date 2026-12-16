@@ -152,8 +152,8 @@ export function sortedDesc(rows) {
 }
 
 const INVESTING = /\binvest|\bmutual|\bnps\b|\bsip\b|\bppf\b|\bstock|\bgold\b|\bsgb\b/
-const WANTS = /\btransport|\buber\b|\bola\b|\bcab\b|\bfuel\b|\bpetrol\b|\bmetro\b|\bdining\b|\brestaurant\b|\bcafe\b|\bshop\b|\bentertain|\bmovie|\bgym\b|\bpersonal care\b|\bott\b/
-const NEEDS = /\brent\b|\belectric|\bpower\b|\butilit|\bgrocer|\bkirana\b|\bmainten|\brepair\b|\bhealth|\bmedic|\bpharma|\bhospital|\beducat|\bschool\b|\btuition\b|\binsurance\b|\bwifi\b|\bbroadband\b|\bwater\b|\bgas\b|\bemi\b|\bloan\b/
+const WANTS = /\btransport|\buber\b|\bola\b|\bcab\b|\bfuel\b|\bpetrol\b|\bmetro\b|\bdining\b|\brestaurant\b|\bcafe\b|\bshop(?:ping)?\b|\bai subscriptions?\b|\bentertain|\bmovie|\bgym\b|\bpersonal care\b|\bott\b/
+const NEEDS = /\brent\b|\belectric|\bpower\b|\butilit|\bgrocer|\bkirana\b|\bmainten|\bhouse help\b|\brepair\b|\bhealth|\bmedic|\bpharma|\bhospital|\beducat|\bschool\b|\btuition\b|\binsurance\b|\bwifi\b|\bbroadband\b|\bwater\b|\bgas\b|\bemi\b|\bloan\b/
 
 export function bucketFor(row) {
   const category = `${row?.category || ""} ${row?.categoryKey || ""}`.toLowerCase()

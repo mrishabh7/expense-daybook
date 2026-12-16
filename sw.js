@@ -1,4 +1,4 @@
-const CACHE = "daybook-v10"
+const CACHE = "daybook-v11"
 const ASSETS = [
   "./",
   "./index.html",
