@@ -197,3 +197,14 @@ test("other essentials and non-essentials map to the correct budget buckets", ()
   assert.equal(bucketFor({ category: "Other Non Essentials" }), "wants")
   assert.equal(bucketFor({ category: "Other" }), "other")
 })
+
+test("tracker references for house help, shopping and AI subscriptions use the right buckets", () => {
+  const { rows } = parseLedger([
+    "Amount,Date,Merchant,Ref",
+    "100,01-01-2026,Home,House help 🧑‍🍳",
+    "200,01-01-2026,Store,Shopping 🛍️",
+    "300,01-01-2026,Service,AI Subscriptions 🤖",
+  ].join("\n"))
+  assert.deepEqual(rows.map(bucketFor), ["needs", "wants", "wants"])
+  assert.equal(ruleSplit(rows, 100000).otherPaise, 0)
+})
