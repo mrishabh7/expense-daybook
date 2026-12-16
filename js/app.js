@@ -1001,8 +1001,7 @@ function ruleBlock() {
     state.month === "all"
       ? el("p", { class: "hint" }, salary ? `Salary across these months ${formatINR(salary)}` : "Open one month to enter each salary.")
       : salaryEditor(salary),
-    ...rule.parts.map((part) => ruleLine(part)),
-    rule.otherPaise ? el("p", { class: "hint" }, `${formatINR(rule.otherPaise)} is not in these three groups.`) : null,
+    ruleChart(rule),
   )
 }
 
@@ -1047,21 +1046,67 @@ function salaryRow(person) {
   )
 }
 
-function ruleLine(part) {
-  const width = part.pct == null ? 0 : Math.max(0, Math.min(100, part.pct))
-  const tone = ruleTone(part)
-  const detail = part.pct == null ? "Add salary to compare" : `${part.pct}% of salary · target ${part.target}%`
+function ruleChart({ parts, otherPaise, salaryPaise }) {
+  const groups = [...parts]
+  if (otherPaise) groups.push({ key: "other", label: "Other", paise: otherPaise })
+  const spent = groups.reduce((sum, group) => sum + group.paise, 0)
+  const remaining = salaryPaise - spent
+  if (remaining > 0) groups.push({ key: "remaining", label: "Remaining", paise: remaining })
+
+  const total = Math.max(salaryPaise, spent)
+  const hasCredit = groups.some((group) => group.paise < 0)
+  const moneyOut = !salaryPaise || spent > salaryPaise
   return el(
     "div",
-    { class: "rule-line" },
-    el(
-      "div",
-      { class: "rule-top" },
-      el("span", {}, `${part.label} ${part.target}%`),
-      el("span", { class: `num ${tone}` }, formatINR(part.paise)),
-    ),
-    el("div", { class: "rule-track", "aria-hidden": "true" }, el("span", { class: tone, style: `--w:${width}%` })),
-    el("p", { class: `rule-meta ${tone}` }, detail),
+    { class: "rule-chart" },
+    hasCredit
+      ? el("p", { class: "hint" }, "A group has a negative balance, so the pie is hidden.")
+      : total ? rulePie(groups, total) : null,
+    !hasCredit && moneyOut && total
+      ? el("p", { class: "rule-caption hint" }, `Share of money out · ${formatINR(spent)}`)
+      : null,
+    ...groups.map((group) => ruleLine(group, salaryPaise, spent)),
+  )
+}
+
+function rulePie(groups, total) {
+  let amount = 0
+  const stops = []
+  const labels = []
+  for (const group of groups) {
+    if (!group.paise) continue
+    const start = amount / total
+    amount += group.paise
+    const end = amount / total
+    stops.push(`var(--${group.key}) ${start * 100}% ${end * 100}%`)
+
+    // Small slices keep their figures in the legend to avoid overlapping labels.
+    const share = group.paise / total
+    if (share < 0.12) continue
+    const angle = (start + end) * Math.PI
+    const radius = share === 1 ? 0 : 31
+    const style = `left:${50 + radius * Math.sin(angle)}%;top:${50 - radius * Math.cos(angle)}%`
+    labels.push(el("span", { style }, `${Math.round(share * 100)}%`))
+  }
+  return el("div", {
+    class: "rule-pie",
+    style: `background:conic-gradient(${stops.join(",")})`,
+    "aria-hidden": "true",
+  }, labels)
+}
+
+function ruleLine(part, salary, spent) {
+  const tone = ruleTone(part)
+  const base = salary || spent
+  const share = part.pct ?? (base > 0 ? Math.round(part.paise / base * 100) : null)
+  const pct = share == null ? "" : `${share}% of ${salary ? "salary" : "money out"}`
+  const detail = [pct, part.target ? `target ${part.target}%` : ""].filter(Boolean).join(" · ")
+  return el(
+    "div",
+    { class: "rule-line", style: `--slice:var(--${part.key})` },
+    el("span", {}, part.label),
+    el("span", { class: `num ${tone}` }, formatINR(part.paise)),
+    detail ? el("p", { class: "rule-meta" }, detail) : null,
   )
 }
 
