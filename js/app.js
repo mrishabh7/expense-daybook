@@ -1,6 +1,6 @@
 import { parseAmount, parseLedger, diffRows, markNew, mergeByMonth, textFromLaunchHash, withoutMonths } from "./csv.js"
 import { loadLedger, saveLedger, clearLedger, loadFileHandle, saveFileHandle, clearFileHandle } from "./store.js"
-import { summarize, byBank, monthsIn, sortedDesc, groupByDay, ruleSplit } from "./stats.js"
+import { summarize, categoriesOf, sumPaise, monthsIn, sortedDesc, groupByDay, ruleSplit } from "./stats.js"
 import {
   formatINR,
   inrParts,
@@ -36,7 +36,8 @@ const state = {
   kind: "all",
   q: "",
   category: null,
-  bank: null,
+  categoryKind: "all",
+  expandedCategories: new Set(),
   sheet: null,
   detailId: null,
   confirm: null,
@@ -274,21 +275,22 @@ function onClick(event) {
       break
     case "category":
       state.category = button.dataset.key
-      state.bank = null
-      state.kind = "all"
+      state.kind = state.tab === "categories" ? state.categoryKind : "all"
       state.tab = "activity"
       state.q = ""
       state.limit = 200
       render()
       break
-    case "bank":
-      state.bank = button.dataset.bank
-      state.category = null
-      state.kind = "all"
-      state.tab = "activity"
-      state.q = ""
-      state.limit = 200
-      render()
+    case "toggle-category": {
+      const key = button.dataset.key
+      if (!state.expandedCategories.delete(key)) state.expandedCategories.add(key)
+      render({ keepScroll: true, keepFocus: true })
+      break
+    }
+    case "category-kind":
+      state.categoryKind = button.dataset.kind
+      state.expandedCategories.clear()
+      render({ keepFocus: true })
       break
     case "clear-filters":
       clearFilters()
@@ -409,7 +411,7 @@ function toggleAllMonths() {
 
 function clearFilters() {
   state.category = null
-  state.bank = null
+  state.expandedCategories.clear()
   state.limit = 200
 }
 
@@ -882,7 +884,7 @@ function statusLine() {
 function body() {
   if (!state.ledger.rows.length) return emptyState()
   if (state.tab === "activity") return activity()
-  if (state.tab === "banks") return banks()
+  if (state.tab === "categories") return categoriesView()
   return home()
 }
 
@@ -1287,13 +1289,7 @@ function activity() {
       enterkeyhint: "search",
       "aria-label": "Search transactions",
     })),
-    el(
-      "div",
-      { class: "segment kind", role: "group", "aria-label": "Which transactions" },
-      kindButton("all", "All"),
-      kindButton("spending", "Spending"),
-      kindButton("invested", "Invested"),
-    ),
+    kindSwitch(state.kind, "kind"),
     filters.length
       ? el(
           "div",
@@ -1317,11 +1313,30 @@ function activity() {
 }
 
 function activityNarrowed() {
-  return Boolean(state.q || state.category || state.bank || state.kind !== "all")
+  return Boolean(state.q || state.category || state.kind !== "all")
 }
 
-function kindButton(kind, label) {
-  return el("button", { "data-act": "kind", "data-kind": kind, "aria-pressed": state.kind === kind ? "true" : "false" }, label)
+function kindSwitch(selected, action) {
+  return el(
+    "div",
+    { class: "segment kind", role: "group", "aria-label": "Which transactions" },
+    ...["All", "Spending", "Invested"].map((label) => {
+      const kind = label.toLowerCase()
+      return el("button", {
+        id: `${action}-${kind}`,
+        "data-act": action,
+        "data-kind": kind,
+        "aria-pressed": String(selected === kind),
+      }, label)
+    }),
+  )
+}
+
+function inPeriod(row, kind) {
+  if (state.month !== "all" && !row.date.startsWith(state.month)) return false
+  if (kind === "spending") return !row.invested
+  if (kind === "invested") return row.invested
+  return true
 }
 
 function activeFilters() {
@@ -1330,10 +1345,6 @@ function activeFilters() {
     const row = state.ledger.rows.find((item) => item.categoryKey === state.category)
     chips.push(el("span", { class: "chip" }, row?.category || state.category))
   }
-  if (state.bank) {
-    const row = state.ledger.rows.find((item) => item.bankKey === state.bank)
-    chips.push(el("span", { class: "chip" }, row?.bank || state.bank))
-  }
   return chips
 }
 
@@ -1341,11 +1352,8 @@ function filteredRows() {
   const q = state.q.trim().toLowerCase()
   return sortedDesc(
     state.ledger.rows.filter((row) => {
-      if (state.month !== "all" && !row.date.startsWith(state.month)) return false
-      if (state.kind === "spending" && row.invested) return false
-      if (state.kind === "invested" && !row.invested) return false
+      if (!inPeriod(row, state.kind)) return false
       if (state.category && row.categoryKey !== state.category) return false
-      if (state.bank && row.bankKey !== state.bank) return false
       if (!q) return true
       const digits = String(Math.abs(row.paise) / 100)
       const hay = `${row.merchant} ${row.category} ${row.bank} ${row.bankRaw} ${row.account} ${digits} ${formatINR(row.paise)}`.toLowerCase()
@@ -1380,7 +1388,8 @@ function txnRow(row) {
 function meta(row) {
   const bits = []
   if (row.invested) bits.push("Invested")
-  if (row.category) bits.push(row.category)
+  if (state.tab === "categories") bits.push(state.month === "all" ? formatLong(row.date) : formatDay(row.date))
+  else if (row.category) bits.push(row.category)
   if (row.bank && row.bank !== "Unknown") bits.push(row.bank)
   const account = accountLabel(row.account)
   const sameAsBank = account && row.bank && account.toLowerCase() === row.bank.toLowerCase()
@@ -1399,44 +1408,60 @@ function money(paise) {
   return formatINR(paise)
 }
 
-function banks() {
-  const period = state.ledger.rows.filter((row) => state.month === "all" || row.date.startsWith(state.month))
-  const banks = byBank(period)
-  if (!banks.length) {
-    return el("div", { class: "empty" }, el("h2", {}, "No banks in this month"), el("p", {}, "Import a statement, or switch months."))
-  }
+function categoriesView() {
+  const rows = state.ledger.rows.filter((row) => inPeriod(row, state.categoryKind))
+  const groups = categoriesOf(rows)
+  const total = sumPaise(rows)
+  const showShares = total > 0 && groups.every((group) => group.paise >= 0)
   return el(
     "div",
-    { class: "stack banks" },
-    ...banks.map((bank) =>
-      el(
-        "button",
-        { class: "bank", "data-act": "bank", "data-bank": bank.key },
-        el("div", { class: "bank-top" }, el("span", { class: "bank-name" }, bank.name), el("span", { class: "bank-count" }, `${bank.count} ${bank.count === 1 ? "transaction" : "transactions"}`)),
-        el("div", { class: "bank-total num" }, formatINR(bank.total)),
-        el("p", { class: "bank-split" }, bankSplit(bank)),
-        el(
-          "div",
-          { class: "accounts" },
-          ...bank.accounts.map((account) =>
-            el(
-              "div",
-              { class: "account" },
-              el("span", {}, accountLabel(account.name) || account.name),
-              el("span", { class: "num" }, formatINR(account.paise)),
-            ),
-          ),
-        ),
-      ),
+    { class: "stack categories" },
+    el(
+      "section",
+      { class: "hero" },
+      el("h2", { class: "kicker" }, "Categories"),
+      heroAmount(total),
+      el("p", { class: "hint" }, `${transactionCount(rows.length)} · ${groups.length} ${groups.length === 1 ? "category" : "categories"}`),
     ),
+    kindSwitch(state.categoryKind, "category-kind"),
+    groups.length
+      ? groups.map((group, index) => categoryPanel(group, index, showShares ? total : 0))
+      : el("p", { class: "empty" }, "No transactions in this view. Try another month or filter."),
   )
 }
 
-function bankSplit(bank) {
-  const bits = []
-  if (bank.spent) bits.push(`${formatINR(bank.spent)} spending`)
-  if (bank.invested) bits.push(`${formatINR(bank.invested)} invested`)
-  return bits.join(" · ")
+function transactionCount(count) {
+  return `${count} ${count === 1 ? "transaction" : "transactions"}`
+}
+
+function categoryPanel(group, index, total) {
+  const expanded = state.expandedCategories.has(group.key)
+  const share = total ? (group.paise / total) * 100 : 0
+  const pct = share > 0 && share < 1 ? "<1%" : `${Math.round(share)}%`
+  const preview = expanded ? sortedDesc(group.rows).slice(0, 5) : []
+  return el(
+    "section",
+    { class: "panel category-panel" },
+    el(
+      "button",
+      {
+        class: "category-toggle",
+        id: `category-${index}`,
+        "data-act": "toggle-category",
+        "data-key": group.key,
+        "aria-expanded": String(expanded),
+      },
+      bubble(group.emoji, colorFor(group.key)),
+      el("span", { class: "category-title" }, group.name),
+      el("span", { class: "cat-amt num" }, formatINR(group.paise)),
+      el("span", { class: "category-info" }, transactionCount(group.count), total ? ` · ${pct} of total` : null),
+      chevron("right"),
+    ),
+    ...preview.map(txnRow),
+    expanded && preview.length < group.count
+      ? el("button", { class: "textbtn category-all", "data-act": "category", "data-key": group.key }, `View all ${group.count} transactions`)
+      : null,
+  )
 }
 
 function emptyState() {
@@ -1458,7 +1483,7 @@ function tabbar() {
     { class: "tabbar", "aria-label": "Sections" },
     tab("home", "Home", houseIcon()),
     tab("activity", "Activity", listIcon()),
-    tab("banks", "Banks", bankIcon()),
+    tab("categories", "Categories", categoriesIcon()),
   )
 }
 
@@ -1787,8 +1812,8 @@ function listIcon() {
   return svg("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" }, svg("path", { d: "M8 7 H20 M8 12 H20 M8 17 H20 M4.5 7 H5 M4.5 12 H5 M4.5 17 H5", fill: "none", stroke: "currentColor", "stroke-width": "1.7", "stroke-linecap": "round" }))
 }
 
-function bankIcon() {
-  return svg("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" }, svg("path", { d: "M4 10 H20 M6 10 V18 M10 10 V18 M14 10 V18 M18 10 V18 M4 18 H20 M12 4 L20 10 H4 Z", fill: "none", stroke: "currentColor", "stroke-width": "1.7", "stroke-linejoin": "round", "stroke-linecap": "round" }))
+function categoriesIcon() {
+  return svg("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" }, svg("path", { d: "M4 4 H10 V10 H4 Z M14 4 H20 V10 H14 Z M4 14 H10 V20 H4 Z M14 14 H20 V20 H14 Z", fill: "none", stroke: "currentColor", "stroke-width": "1.7", "stroke-linejoin": "round", "stroke-linecap": "round" }))
 }
 
 function el(tag, attrs, ...kids) {

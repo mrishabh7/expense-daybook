@@ -3,7 +3,7 @@ import test from "node:test"
 import { diffRows, markNew, mergeByMonth, parseAmount, parseDate, parseLedger, textFromLaunchHash, withoutMonths } from "../js/csv.js"
 import { formatDay, formatINR } from "../js/format.js"
 import { sampleCsv } from "../js/sample.js"
-import { bucketFor, daySpan, monthsIn, ruleSplit, summarize } from "../js/stats.js"
+import { bucketFor, categoriesOf, daySpan, monthsIn, ruleSplit, summarize } from "../js/stats.js"
 
 test("dates are day, then month", () => {
   assert.equal(parseDate("01-12-2026"), "2026-12-01")
@@ -207,4 +207,25 @@ test("tracker references for house help, shopping and AI subscriptions use the r
   ].join("\n"))
   assert.deepEqual(rows.map(bucketFor), ["needs", "wants", "wants"])
   assert.equal(ruleSplit(rows, 100000).otherPaise, 0)
+})
+
+test("categories combine banks, keep transactions and net out refunds", () => {
+  const { rows } = parseLedger([
+    "Bank,Amount,Date,Merchant,Ref",
+    "A,200,01-12-2026,Market,Groceries",
+    "B,65.50,02-12-2026,Cafe,Dining Out",
+    "B,-50,03-12-2026,Refund,groceries",
+    "A,100,04-12-2026,Fund,Investments MF",
+    "B,25,30-11-2026,Market,Groceries",
+  ].join("\n"))
+  const december = rows.filter((row) => row.date.startsWith("2026-12"))
+  const groups = categoriesOf(december)
+  assert.deepEqual(groups.map((g) => [g.name, g.paise, g.count]), [
+    ["Groceries", 15000, 2],
+    ["Investments MF", 10000, 1],
+    ["Dining Out", 6550, 1],
+  ])
+  assert.deepEqual(groups[0].rows.map((r) => r.merchant), ["Market", "Refund"])
+  assert.equal(categoriesOf(rows)[0].paise, 17500)
+  assert.deepEqual(categoriesOf([]), [])
 })
