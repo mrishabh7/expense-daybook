@@ -25,11 +25,13 @@ export function categoriesOf(rows) {
         emoji: row.emoji,
         paise: 0,
         count: 0,
+        rows: [],
       }
       map.set(row.categoryKey, group)
     }
     group.paise += row.paise
     group.count += 1
+    group.rows.push(row)
   }
   return [...map.values()].sort((a, b) => b.paise - a.paise || a.name.localeCompare(b.name))
 }
@@ -105,46 +107,6 @@ export function summarize(rows, month, mode) {
     prevKey,
     prevPaise,
   }
-}
-
-export function byBank(rows) {
-  const map = new Map()
-  for (const row of rows) {
-    let bank = map.get(row.bankKey)
-    if (!bank) {
-      bank = {
-        key: row.bankKey,
-        name: row.bank,
-        spent: 0,
-        invested: 0,
-        count: 0,
-        accounts: new Map(),
-      }
-      map.set(row.bankKey, bank)
-    }
-    if (row.invested) bank.invested += row.paise
-    else bank.spent += row.paise
-    bank.count += 1
-    const label = row.account || "—"
-    let account = bank.accounts.get(label)
-    if (!account) {
-      account = { name: label, paise: 0, count: 0 }
-      bank.accounts.set(label, account)
-    }
-    account.paise += row.paise
-    account.count += 1
-  }
-  return [...map.values()]
-    .map((bank) => ({
-      key: bank.key,
-      name: bank.name,
-      spent: bank.spent,
-      invested: bank.invested,
-      total: bank.spent + bank.invested,
-      count: bank.count,
-      accounts: [...bank.accounts.values()].sort((a, b) => b.paise - a.paise),
-    }))
-    .sort((a, b) => b.total - a.total || a.name.localeCompare(b.name))
 }
 
 export function sortedDesc(rows) {
