@@ -128,22 +128,19 @@ export function bucketFor(row) {
 }
 
 export function ruleSplit(rows, salaryPaise) {
-  const totals = { needs: 0, investing: 0, wants: 0, other: 0 }
-  for (const row of rows || []) {
-    const key = bucketFor(row)
-    totals[key] += row.paise
-  }
+  const buckets = { needs: [], investing: [], wants: [], other: [] }
+  for (const row of rows || []) buckets[bucketFor(row)].push(row)
   const salary = salaryPaise > 0 ? salaryPaise : 0
   const parts = [
     { key: "needs", label: "Needs", target: 50 },
     { key: "investing", label: "Investing", target: 30 },
     { key: "wants", label: "Wants", target: 20 },
   ].map((part) => {
-    const paise = totals[part.key]
+    const paise = sumPaise(buckets[part.key])
     const pct = salary > 0 ? Math.round((paise / salary) * 100) : null
-    return { ...part, paise, pct }
+    return { ...part, paise, pct, rows: buckets[part.key] }
   })
-  return { parts, otherPaise: totals.other, salaryPaise: salary }
+  return { parts, otherPaise: sumPaise(buckets.other), otherRows: buckets.other, salaryPaise: salary }
 }
 
 export function groupByDay(rows) {
