@@ -229,3 +229,25 @@ test("categories combine banks, keep transactions and net out refunds", () => {
   assert.equal(categoriesOf(rows)[0].paise, 17500)
   assert.deepEqual(categoriesOf([]), [])
 })
+
+test("budget groups contain the exact payments behind the Home totals", () => {
+  const { rows } = parseLedger([
+    "Bank,Amount,Date,Merchant,Ref",
+    "A,500,01-12-2026,Flat,Rent",
+    "B,110,02-12-2026,Market,Groceries",
+    "A,-10,03-12-2026,Refund,Shopping",
+    "B,150,04-12-2026,Store,Shopping",
+    "A,300,05-12-2026,Fund,Investments MF",
+    "B,80,06-12-2026,Metal,Gold",
+    "B,25,07-12-2026,Gift,Gifts",
+  ].join("\n"))
+  const split = ruleSplit(rows, 100000)
+  assert.deepEqual(split.parts.map((p) => [p.key, p.paise, p.pct, p.rows.map((r) => r.merchant)]), [
+    ["needs", 61000, 61, ["Flat", "Market"]],
+    ["investing", 38000, 38, ["Fund", "Metal"]],
+    ["wants", 14000, 14, ["Refund", "Store"]],
+  ])
+  assert.deepEqual(split.otherRows, [rows[6]])
+  assert.equal(split.otherPaise, 2500)
+  assert.deepEqual(ruleSplit([], 0).parts.map((p) => p.rows), [[], [], []])
+})

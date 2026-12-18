@@ -1,6 +1,6 @@
 import { parseAmount, parseLedger, diffRows, markNew, mergeByMonth, textFromLaunchHash, withoutMonths } from "./csv.js"
 import { loadLedger, saveLedger, clearLedger, loadFileHandle, saveFileHandle, clearFileHandle } from "./store.js"
-import { summarize, categoriesOf, sumPaise, monthsIn, sortedDesc, groupByDay, ruleSplit } from "./stats.js"
+import { summarize, sumPaise, monthsIn, sortedDesc, groupByDay, ruleSplit } from "./stats.js"
 import {
   formatINR,
   inrParts,
@@ -36,8 +36,7 @@ const state = {
   kind: "all",
   q: "",
   category: null,
-  categoryKind: "all",
-  expandedCategories: new Set(),
+  budgetLimits: new Map(),
   sheet: null,
   detailId: null,
   confirm: null,
@@ -275,23 +274,24 @@ function onClick(event) {
       break
     case "category":
       state.category = button.dataset.key
-      state.kind = state.tab === "categories" ? state.categoryKind : "all"
+      state.kind = "all"
       state.tab = "activity"
       state.q = ""
       state.limit = 200
       render()
       break
-    case "toggle-category": {
+    case "toggle-budget": {
       const key = button.dataset.key
-      if (!state.expandedCategories.delete(key)) state.expandedCategories.add(key)
+      if (!state.budgetLimits.delete(key)) state.budgetLimits.set(key, 10)
       render({ keepScroll: true, keepFocus: true })
       break
     }
-    case "category-kind":
-      state.categoryKind = button.dataset.kind
-      state.expandedCategories.clear()
-      render({ keepFocus: true })
+    case "more-budget": {
+      const key = button.dataset.key
+      state.budgetLimits.set(key, state.budgetLimits.get(key) + 50)
+      render({ keepScroll: true, keepFocus: true })
       break
+    }
     case "clear-filters":
       clearFilters()
       state.q = ""
@@ -411,7 +411,7 @@ function toggleAllMonths() {
 
 function clearFilters() {
   state.category = null
-  state.expandedCategories.clear()
+  state.budgetLimits.clear()
   state.limit = 200
 }
 
@@ -884,7 +884,7 @@ function statusLine() {
 function body() {
   if (!state.ledger.rows.length) return emptyState()
   if (state.tab === "activity") return activity()
-  if (state.tab === "categories") return categoriesView()
+  if (state.tab === "budget") return budgetView()
   return home()
 }
 
@@ -992,10 +992,17 @@ function home() {
   )
 }
 
+function currentBudget() {
+  const rows = state.ledger.rows.filter((row) => inPeriod(row, "all"))
+  const rule = ruleSplit(rows, viewSalaryPaise())
+  const groups = [...rule.parts]
+  if (rule.otherRows.length) groups.push({ key: "other", label: "Other", paise: rule.otherPaise, rows: rule.otherRows })
+  return { groups, salaryPaise: rule.salaryPaise, spent: sumPaise(rows) }
+}
+
 function ruleBlock() {
-  const rows = state.ledger.rows.filter((row) => state.month === "all" || row.date.startsWith(state.month))
-  const salary = viewSalaryPaise()
-  const rule = ruleSplit(rows, salary)
+  const rule = currentBudget()
+  const salary = rule.salaryPaise
   return el(
     "section",
     { class: "section rule" },
@@ -1048,10 +1055,8 @@ function salaryRow(person) {
   )
 }
 
-function ruleChart({ parts, otherPaise, salaryPaise }) {
-  const groups = [...parts]
-  if (otherPaise) groups.push({ key: "other", label: "Other", paise: otherPaise })
-  const spent = groups.reduce((sum, group) => sum + group.paise, 0)
+function ruleChart({ groups: payments, salaryPaise, spent }) {
+  const groups = [...payments]
   const remaining = salaryPaise - spent
   if (remaining > 0) groups.push({ key: "remaining", label: "Remaining", paise: remaining })
 
@@ -1097,12 +1102,16 @@ function rulePie(groups, total) {
   }, labels)
 }
 
-function ruleLine(part, salary, spent) {
-  const tone = ruleTone(part)
+function ruleDetail(part, salary, spent) {
   const base = salary || spent
   const share = part.pct ?? (base > 0 ? Math.round(part.paise / base * 100) : null)
   const pct = share == null ? "" : `${share}% of ${salary ? "salary" : "money out"}`
-  const detail = [pct, part.target ? `target ${part.target}%` : ""].filter(Boolean).join(" · ")
+  return [pct, part.target ? `target ${part.target}%` : ""].filter(Boolean).join(" · ")
+}
+
+function ruleLine(part, salary, spent) {
+  const tone = ruleTone(part)
+  const detail = ruleDetail(part, salary, spent)
   return el(
     "div",
     { class: "rule-line", style: `--slice:var(--${part.key})` },
@@ -1387,9 +1396,9 @@ function txnRow(row) {
 
 function meta(row) {
   const bits = []
-  if (row.invested) bits.push("Invested")
-  if (state.tab === "categories") bits.push(state.month === "all" ? formatLong(row.date) : formatDay(row.date))
-  else if (row.category) bits.push(row.category)
+  if (state.tab === "budget") bits.push(state.month === "all" ? formatLong(row.date) : formatDay(row.date))
+  else if (row.invested) bits.push("Invested")
+  if (row.category) bits.push(row.category)
   if (row.bank && row.bank !== "Unknown") bits.push(row.bank)
   const account = accountLabel(row.account)
   const sameAsBank = account && row.bank && account.toLowerCase() === row.bank.toLowerCase()
@@ -1408,25 +1417,20 @@ function money(paise) {
   return formatINR(paise)
 }
 
-function categoriesView() {
-  const rows = state.ledger.rows.filter((row) => inPeriod(row, state.categoryKind))
-  const groups = categoriesOf(rows)
-  const total = sumPaise(rows)
-  const showShares = total > 0 && groups.every((group) => group.paise >= 0)
+function budgetView() {
+  const { groups, salaryPaise, spent } = currentBudget()
+  const count = groups.reduce((n, group) => n + group.rows.length, 0)
   return el(
     "div",
-    { class: "stack categories" },
+    { class: "stack budget rule-chart" },
     el(
       "section",
       { class: "hero" },
-      el("h2", { class: "kicker" }, "Categories"),
-      heroAmount(total),
-      el("p", { class: "hint" }, `${transactionCount(rows.length)} · ${groups.length} ${groups.length === 1 ? "category" : "categories"}`),
+      el("h2", { class: "kicker" }, "Money out"),
+      heroAmount(spent),
+      el("p", { class: "hint" }, transactionCount(count), salaryPaise ? ` · Salary ${formatINR(salaryPaise)}` : null),
     ),
-    kindSwitch(state.categoryKind, "category-kind"),
-    groups.length
-      ? groups.map((group, index) => categoryPanel(group, index, showShares ? total : 0))
-      : el("p", { class: "empty" }, "No transactions in this view. Try another month or filter."),
+    ...groups.map((group) => budgetPanel(group, salaryPaise, spent)),
   )
 }
 
@@ -1434,32 +1438,34 @@ function transactionCount(count) {
   return `${count} ${count === 1 ? "transaction" : "transactions"}`
 }
 
-function categoryPanel(group, index, total) {
-  const expanded = state.expandedCategories.has(group.key)
-  const share = total ? (group.paise / total) * 100 : 0
-  const pct = share > 0 && share < 1 ? "<1%" : `${Math.round(share)}%`
-  const preview = expanded ? sortedDesc(group.rows).slice(0, 5) : []
+function budgetPanel(group, salary, spent) {
+  const count = group.rows.length
+  const limit = state.budgetLimits.get(group.key) || 0
+  const expanded = limit > 0 && count > 0
+  const detail = ruleDetail(group, salary, spent)
   return el(
     "section",
-    { class: "panel category-panel" },
+    { class: "panel budget-panel" },
     el(
       "button",
       {
-        class: "category-toggle",
-        id: `category-${index}`,
-        "data-act": "toggle-category",
+        class: "budget-toggle",
+        id: `budget-${group.key}`,
+        "data-act": "toggle-budget",
         "data-key": group.key,
         "aria-expanded": String(expanded),
+        disabled: !count,
+        style: `--slice:var(--${group.key})`,
       },
-      bubble(group.emoji, colorFor(group.key)),
-      el("span", { class: "category-title" }, group.name),
-      el("span", { class: "cat-amt num" }, formatINR(group.paise)),
-      el("span", { class: "category-info" }, transactionCount(group.count), total ? ` · ${pct} of total` : null),
-      chevron("right"),
+      el("span", { class: "budget-title" }, group.label),
+      el("span", { class: `cat-amt num ${ruleTone(group)}` }, formatINR(group.paise)),
+      el("span", { class: "budget-info" }, transactionCount(count)),
+      detail ? el("span", { class: "budget-info" }, detail) : null,
+      count ? chevron("right") : null,
     ),
-    ...preview.map(txnRow),
-    expanded && preview.length < group.count
-      ? el("button", { class: "textbtn category-all", "data-act": "category", "data-key": group.key }, `View all ${group.count} transactions`)
+    ...(expanded ? sortedDesc(group.rows).slice(0, limit).map(txnRow) : []),
+    expanded && limit < count
+      ? el("button", { class: "textbtn budget-more", id: `more-${group.key}`, "data-act": "more-budget", "data-key": group.key }, `Show more · ${count - limit} left`)
       : null,
   )
 }
@@ -1483,7 +1489,7 @@ function tabbar() {
     { class: "tabbar", "aria-label": "Sections" },
     tab("home", "Home", houseIcon()),
     tab("activity", "Activity", listIcon()),
-    tab("categories", "Categories", categoriesIcon()),
+    tab("budget", "Budget", budgetIcon()),
   )
 }
 
@@ -1812,7 +1818,7 @@ function listIcon() {
   return svg("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" }, svg("path", { d: "M8 7 H20 M8 12 H20 M8 17 H20 M4.5 7 H5 M4.5 12 H5 M4.5 17 H5", fill: "none", stroke: "currentColor", "stroke-width": "1.7", "stroke-linecap": "round" }))
 }
 
-function categoriesIcon() {
+function budgetIcon() {
   return svg("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" }, svg("path", { d: "M4 4 H10 V10 H4 Z M14 4 H20 V10 H14 Z M4 14 H10 V20 H4 Z M14 14 H20 V20 H14 Z", fill: "none", stroke: "currentColor", "stroke-width": "1.7", "stroke-linejoin": "round", "stroke-linecap": "round" }))
 }
 
