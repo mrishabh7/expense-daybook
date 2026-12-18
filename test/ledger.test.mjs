@@ -251,3 +251,26 @@ test("budget groups contain the exact payments behind the Home totals", () => {
   assert.equal(split.otherPaise, 2500)
   assert.deepEqual(ruleSplit([], 0).parts.map((p) => p.rows), [[], [], []])
 })
+
+test("budget subcategories reconcile to each group across banks and refunds", () => {
+  const { rows } = parseLedger([
+    "Bank,Amount,Date,Merchant,Ref",
+    "A,90,01-12-2026,Market,Groceries",
+    "B,50,02-12-2026,Shop,groceries",
+    "A,500,03-12-2026,Flat,Rent",
+    "B,-10,04-12-2026,Refund,Groceries",
+    "B,40,05-12-2026,Cafe,Dining Out",
+    "B,150,06-12-2026,Fund,Investments MF",
+  ].join("\n"))
+  const { parts } = ruleSplit(rows, 100000)
+  const groups = parts.map((part) => categoriesOf(part.rows))
+  assert.deepEqual(groups.map((cats) => cats.map((c) => [c.name, c.paise, c.count])), [
+    [["Rent", 50000, 1], ["Groceries", 13000, 3]],
+    [["Investments MF", 15000, 1]],
+    [["Dining Out", 4000, 1]],
+  ])
+  assert.deepEqual(groups[0][1].rows.map((r) => r.merchant), ["Market", "Shop", "Refund"])
+  groups.forEach((cats, i) => {
+    assert.equal(cats.reduce((sum, c) => sum + c.paise, 0), parts[i].paise)
+  })
+})
