@@ -1,6 +1,6 @@
 import { parseAmount, parseLedger, diffRows, markNew, mergeByMonth, textFromLaunchHash, withoutMonths } from "./csv.js"
 import { loadLedger, saveLedger, clearLedger, loadFileHandle, saveFileHandle, clearFileHandle } from "./store.js"
-import { summarize, sumPaise, monthsIn, sortedDesc, groupByDay, ruleSplit } from "./stats.js"
+import { summarize, categoriesOf, sumPaise, monthsIn, sortedDesc, groupByDay, ruleSplit } from "./stats.js"
 import {
   formatINR,
   inrParts,
@@ -36,6 +36,7 @@ const state = {
   kind: "all",
   q: "",
   category: null,
+  // Each open budget group tracks its expanded subcategories and their row limits.
   budgetLimits: new Map(),
   sheet: null,
   detailId: null,
@@ -282,13 +283,16 @@ function onClick(event) {
       break
     case "toggle-budget": {
       const key = button.dataset.key
-      if (!state.budgetLimits.delete(key)) state.budgetLimits.set(key, 10)
+      if (!state.budgetLimits.delete(key)) state.budgetLimits.set(key, new Map())
       render({ keepScroll: true, keepFocus: true })
       break
     }
+    case "toggle-subcategory":
     case "more-budget": {
-      const key = button.dataset.key
-      state.budgetLimits.set(key, state.budgetLimits.get(key) + 50)
+      const { group, key } = button.dataset
+      const limits = state.budgetLimits.get(group)
+      if (act === "more-budget") limits.set(key, limits.get(key) + 50)
+      else if (!limits.delete(key)) limits.set(key, 10)
       render({ keepScroll: true, keepFocus: true })
       break
     }
@@ -1398,7 +1402,7 @@ function meta(row) {
   const bits = []
   if (state.tab === "budget") bits.push(state.month === "all" ? formatLong(row.date) : formatDay(row.date))
   else if (row.invested) bits.push("Invested")
-  if (row.category) bits.push(row.category)
+  if (row.category && state.tab !== "budget") bits.push(row.category)
   if (row.bank && row.bank !== "Unknown") bits.push(row.bank)
   const account = accountLabel(row.account)
   const sameAsBank = account && row.bank && account.toLowerCase() === row.bank.toLowerCase()
@@ -1440,8 +1444,10 @@ function transactionCount(count) {
 
 function budgetPanel(group, salary, spent) {
   const count = group.rows.length
-  const limit = state.budgetLimits.get(group.key) || 0
-  const expanded = limit > 0 && count > 0
+  const categories = categoriesOf(group.rows)
+  const limits = state.budgetLimits.get(group.key)
+  const expanded = Boolean(limits && count)
+  const showShares = group.paise > 0 && categories.every((category) => category.paise >= 0)
   const detail = ruleDetail(group, salary, spent)
   return el(
     "section",
@@ -1459,13 +1465,38 @@ function budgetPanel(group, salary, spent) {
       },
       el("span", { class: "budget-title" }, group.label),
       el("span", { class: `cat-amt num ${ruleTone(group)}` }, formatINR(group.paise)),
-      el("span", { class: "budget-info" }, transactionCount(count)),
+      el("span", { class: "budget-info" },
+        `${categories.length} ${categories.length === 1 ? "subcategory" : "subcategories"} · ${transactionCount(count)}`,
+      ),
       detail ? el("span", { class: "budget-info" }, detail) : null,
       count ? chevron("right") : null,
     ),
-    ...(expanded ? sortedDesc(group.rows).slice(0, limit).map(txnRow) : []),
-    expanded && limit < count
-      ? el("button", { class: "textbtn budget-more", id: `more-${group.key}`, "data-act": "more-budget", "data-key": group.key }, `Show more · ${count - limit} left`)
+    expanded ? categories.map((category, index) =>
+      budgetSubcategory(group, category, index, limits.get(category.key), showShares),
+    ) : null,
+  )
+}
+
+function budgetSubcategory(group, category, index, limit, showShares) {
+  const id = `budget-${group.key}-${index}`
+  const data = { "data-group": group.key, "data-key": category.key }
+  const share = showShares ? category.paise / group.paise * 100 : 0
+  const pct = share > 0 && share < 1 ? "<1%" : `${Math.round(share)}%`
+  return el(
+    "div",
+    { class: "budget-subcategory" },
+    el(
+      "button",
+      { ...data, id, class: "subcategory-toggle", "data-act": "toggle-subcategory", "aria-expanded": String(Boolean(limit)) },
+      bubble(category.emoji, colorFor(category.key)),
+      el("span", { class: "subcategory-title" }, category.name),
+      el("span", { class: "cat-amt num" }, formatINR(category.paise)),
+      el("span", { class: "budget-info" }, transactionCount(category.count), showShares ? ` · ${pct} of ${group.label}` : null),
+      chevron("right"),
+    ),
+    ...(limit ? sortedDesc(category.rows).slice(0, limit).map(txnRow) : []),
+    limit && limit < category.count
+      ? el("button", { ...data, class: "textbtn budget-more", id: `more-${id}`, "data-act": "more-budget" }, `Show more · ${category.count - limit} left`)
       : null,
   )
 }
