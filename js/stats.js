@@ -143,6 +143,23 @@ export function ruleSplit(rows, salaryPaise) {
   return { parts, otherPaise: sumPaise(buckets.other), otherRows: buckets.other, salaryPaise: salary }
 }
 
+// A pie represents one whole. Once payments exceed salary, that whole
+// is money out. Keep the salary percentages for the target comparison.
+export function budgetChart(payments, salaryPaise) {
+  const spent = sumPaise(payments)
+  const total = Math.max(salaryPaise, spent)
+  const over = salaryPaise > 0 ? Math.max(0, spent - salaryPaise) : 0
+  const groups = [...payments]
+  if (salaryPaise > spent && salaryPaise > 0) {
+    groups.push({ key: "remaining", label: "Remaining", paise: salaryPaise - spent })
+  }
+  const slices = groups.map((group) => ({
+    ...group,
+    share: total > 0 ? Math.round(group.paise / total * 100) : 0,
+  }))
+  return { slices, total, over }
+}
+
 export function groupByDay(rows) {
   const groups = []
   for (const row of sortedDesc(rows)) {
