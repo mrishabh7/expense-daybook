@@ -3,7 +3,7 @@ import test from "node:test"
 import { diffRows, markNew, mergeByMonth, parseAmount, parseDate, parseLedger, textFromLaunchHash, withoutMonths } from "../js/csv.js"
 import { formatDay, formatINR } from "../js/format.js"
 import { sampleCsv } from "../js/sample.js"
-import { bucketFor, categoriesOf, daySpan, monthsIn, ruleSplit, summarize } from "../js/stats.js"
+import { investmentPlan, bucketFor, categoriesOf, daySpan, monthsIn, ruleSplit, summarize } from "../js/stats.js"
 
 test("dates are day, then month", () => {
   assert.equal(parseDate("01-12-2026"), "2026-12-01")
@@ -283,13 +283,12 @@ test("salary shares stay comparable when total payments exceed salary", () => {
   ], 10000)
   assert.equal(split.spent, 11000)
   assert.equal(split.expenses, 7000)
-  assert.equal(split.capacity, 3000)
   assert.equal(split.balance, -1000)
   assert.deepEqual(split.groups.map((s) => s.pct), [55, 40, 15])
   assert.deepEqual(split.parts.map((s) => s.target), [50, 30, 20])
 })
 
-test("unclassified expenses and refunds affect savings capacity, investments affect final balance", () => {
+test("unclassified expenses and refunds affect spending, investments affect final balance", () => {
   const split = ruleSplit([
     { category: "Rent", paise: 5001 },
     { category: "Gold", paise: 2999 },
@@ -298,7 +297,6 @@ test("unclassified expenses and refunds affect savings capacity, investments aff
   ], 10000)
   assert.deepEqual(split.groups.map((g) => g.pct), [50.01, 29.99, -2, 10])
   assert.equal(split.expenses, 5801)
-  assert.equal(split.capacity, 4199)
   assert.equal(split.balance, 1200)
 })
 
@@ -306,10 +304,38 @@ test("salary comparisons require income and handle exact balance and excess expe
   const rows = [{ category: "Rent", paise: 12000 }]
   const missing = ruleSplit(rows, 0)
   assert.equal(missing.balance, null)
-  assert.equal(missing.capacity, null)
   assert.ok(missing.groups.every((g) => g.pct === null))
   assert.equal(ruleSplit(rows, 12000).balance, 0)
-  assert.equal(ruleSplit(rows, 10000).capacity, -2000)
   assert.equal(ruleSplit(rows, 10000).groups[0].pct, 120)
   assert.equal(ruleSplit([], 10000).balance, 10000)
+})
+
+function planFor(salaries, payments) {
+  const rows = payments.map(([month, paise]) => ({ date: month + "-01", category: "Investments", paise }))
+  const rule = ruleSplit(rows, salaries.reduce((sum, [, amount]) => sum + amount, 0))
+  return investmentPlan(rule.parts.find((p) => p.key === "investing"), new Map(salaries))
+}
+
+test("30% is a floor and higher investments reduce the spending budget", () => {
+  const salaries = [["2026-01", 10000]]
+  for (const [paid, reserved, budget] of [[0, 3000, 7000], [2999, 1, 7000], [3000, 0, 7000], [4000, 0, 6000]]) {
+    const plan = planFor(salaries, [["2026-01", paid]])
+    assert.equal(plan.minimum, 3000)
+    assert.equal(plan.reserved, reserved)
+    assert.equal(plan.met, Number(paid >= 3000))
+    assert.equal(plan.spendingBudget, budget)
+  }
+})
+
+test("excess investments in one month do not hide a shortfall in another", () => {
+  const plan = planFor([["2026-01", 10000], ["2026-02", 20000]], [
+    ["2026-01", 4000], ["2026-01", 2000], ["2026-02", 4000],
+  ])
+  assert.deepEqual(plan, { minimum: 9000, reserved: 2000, met: 1, months: 2, spendingBudget: 18000 })
+})
+
+test("the minimum rounds up to a paise and requires salary for every month", () => {
+  assert.equal(planFor([["2026-01", 10001]], []).minimum, 3001)
+  assert.equal(planFor([["2026-01", 10000], ["2026-02", 0]], []), null)
+  assert.equal(planFor([], []), null)
 })

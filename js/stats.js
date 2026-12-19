@@ -149,9 +149,33 @@ export function ruleSplit(rows, salaryPaise) {
   const expenses = spent - sumPaise(buckets.investing)
   return {
     parts, groups, otherPaise, otherRows: buckets.other, salaryPaise: salary, spent, expenses,
-    capacity: salary ? salary - expenses : null,
     balance: salary ? salary - spent : null,
   }
+}
+
+// Reserve the unpaid part of each month's minimum before budgeting expenses.
+// Investing more in one month cannot cover another month's commitment.
+export function investmentPlan(investing, salaries) {
+  const investedByMonth = new Map()
+  for (const row of investing.rows) {
+    const month = row.date.slice(0, 7)
+    investedByMonth.set(month, (investedByMonth.get(month) || 0) + row.paise)
+  }
+  let minimum = 0
+  let reserved = 0
+  let met = 0
+  let salary = 0
+  for (const [month, amount] of salaries) {
+    if (amount <= 0) return null
+    const target = Math.ceil(amount * investing.target / 100)
+    const paid = investedByMonth.get(month) || 0
+    salary += amount
+    minimum += target
+    reserved += Math.max(0, target - paid)
+    if (paid >= target) met++
+  }
+  if (!salary) return null
+  return { minimum, reserved, met, months: salaries.size, spendingBudget: salary - investing.paise - reserved }
 }
 
 export function groupByDay(rows) {

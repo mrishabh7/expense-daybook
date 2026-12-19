@@ -246,7 +246,8 @@ main {
   flex-wrap: wrap;
   gap: 2px 8px;
 }
-.health .health-row + .hint { margin-top: 3px; font-size: 13px; text-wrap: balance; }
+.spending-row { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 2px 8px; margin-top: 8px; font-size: 14px; }
+.health .hint { margin-top: 3px; font-size: 13px; text-wrap: balance; }
 .health .health-row:not(:first-child) { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
 .allocation { margin-top: 20px; padding-bottom: 18px; border-bottom: 1px solid var(--line); }
 .rule-line { margin-top: 14px; }
