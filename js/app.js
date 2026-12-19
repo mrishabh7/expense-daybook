@@ -1,6 +1,6 @@
 import { parseAmount, parseLedger, diffRows, markNew, mergeByMonth, textFromLaunchHash, withoutMonths } from "./csv.js"
 import { loadLedger, saveLedger, clearLedger, loadFileHandle, saveFileHandle, clearFileHandle } from "./store.js"
-import { summarize, categoriesOf, sumPaise, monthsIn, sortedDesc, groupByDay, ruleSplit, budgetChart } from "./stats.js"
+import { summarize, categoriesOf, monthsIn, sortedDesc, groupByDay, ruleSplit } from "./stats.js"
 import {
   formatINR,
   inrParts,
@@ -54,6 +54,7 @@ const state = {
   salaries: {},
   salaryMonth: null,
   salaryEdit: [],
+  editingSalary: false,
 }
 
 let refreshing = false
@@ -181,6 +182,7 @@ function onInput(event) {
   if (field && id) {
     const person = state.salaryEdit.find((item) => item.id === id)
     if (!person) return
+    state.editingSalary = true
     if (field === "name") person.name = event.target.value
     if (field === "amount") person.text = event.target.value
     rememberSalaries()
@@ -348,6 +350,10 @@ function onClick(event) {
       state.sheet = null
       state.tab = "home"
       render()
+      break
+    case "edit-salary":
+      state.editingSalary = !state.editingSalary
+      render({ keepScroll: true })
       break
     case "add-salary":
       state.salaryEdit.push(blankPerson())
@@ -937,6 +943,7 @@ function carriedPeople(month) {
 function ensureSalaryEdit() {
   if (state.salaryMonth === state.month) return
   state.salaryMonth = state.month
+  state.editingSalary = false
   if (state.month === "all") {
     state.salaryEdit = []
     return
@@ -966,7 +973,9 @@ function monthSalaryPaise(month) {
 
 function viewSalaryPaise() {
   if (state.month !== "all") return peoplePaise(state.salaryEdit)
-  return monthsIn(state.ledger.rows).reduce((total, month) => total + monthSalaryPaise(month), 0)
+  const salaries = monthsIn(state.ledger.rows).map(monthSalaryPaise)
+  if (salaries.some((amount) => amount <= 0)) return 0
+  return salaries.reduce((total, amount) => total + amount, 0)
 }
 
 function home() {
@@ -977,6 +986,7 @@ function home() {
     "div",
     { class: "stack" },
     sampleBanner(),
+    ruleBlock(),
     el(
       "section",
       { class: "hero" },
@@ -987,7 +997,6 @@ function home() {
       sparkline(sum),
       sum.count ? statsRow(sum) : el("p", { class: "quiet" }, "Nothing in this view."),
     ),
-    ruleBlock(),
     sum.categories.length ? categoryBlock("Where it went", sum.categories, sum.totalPaise) : null,
     state.mode === "spending" && sum.investedPaise
       ? categoryBlock("Invested", sum.investedCategories, sum.investedPaise, "Kept out of Spent.")
@@ -998,33 +1007,44 @@ function home() {
 
 function currentBudget() {
   const rows = state.ledger.rows.filter((row) => inPeriod(row, "all"))
-  const rule = ruleSplit(rows, viewSalaryPaise())
-  const groups = [...rule.parts]
-  if (rule.otherRows.length) groups.push({ key: "other", label: "Other", paise: rule.otherPaise, rows: rule.otherRows })
-  return { groups, salaryPaise: rule.salaryPaise, spent: sumPaise(rows) }
+  return ruleSplit(rows, viewSalaryPaise())
 }
 
 function ruleBlock() {
   const rule = currentBudget()
   const salary = rule.salaryPaise
+  const allMonths = state.month === "all"
+  const editing = !allMonths && (state.editingSalary || !salary)
+  const scale = Math.max(100, ...rule.groups.map((group) => group.pct ?? 0))
   return el(
     "section",
-    { class: "section rule" },
-    el("h2", {}, "50 / 30 / 20"),
-    state.month === "all"
-      ? el("p", { class: "hint" }, salary ? `Salary across these months ${formatINR(salary)}` : "Open one month to enter each salary.")
-      : salaryEditor(salary),
-    ruleChart(rule),
+    { class: "section rule rule-chart" },
+    el("div", { class: "salary-heading" },
+      el("h2", {}, allMonths ? "Total salary · All months" : "Monthly salary"),
+      !allMonths && salary > 0
+        ? el("button", { class: "textbtn", "data-act": "edit-salary" }, editing ? "Done" : "Edit salary")
+        : null,
+    ),
+    editing ? salaryEditor() : null,
+    salary
+      ? el("p", { class: "salary-total num", id: "salary-total" }, formatINR(salary))
+      : el("p", { class: "hint" }, allMonths
+          ? "Add salary for each month to compare the full period."
+          : "Enter your take-home salary to see your balance and progress toward targets."),
+    salary ? healthSummary(rule, allMonths) : null,
+    el("div", { class: "allocation" },
+      el("h2", {}, salary ? "Share of salary" : "Budget targets"),
+      ...rule.groups.map((group) => ruleLine(group, scale)),
+    ),
   )
 }
 
-function salaryEditor(total) {
+function salaryEditor() {
   return el(
     "div",
     { class: "salary" },
     el("div", { class: "salary-list" }, ...state.salaryEdit.map(salaryRow)),
     el("button", { class: "textbtn", "data-act": "add-salary" }, "Add person"),
-    el("p", { class: "salary-total num", id: "salary-total" }, `Total salary ${formatINR(total)}`),
   )
 }
 
@@ -1059,91 +1079,61 @@ function salaryRow(person) {
   )
 }
 
-function ruleChart({ groups, salaryPaise, spent }) {
-  const { slices, total, over } = budgetChart(groups, salaryPaise)
-  const hasCredit = slices.some((group) => group.paise < 0)
-  const separateTargets = !hasCredit && over > 0
+function percent(value) {
+  return `${Number(value.toFixed(2))}%`
+}
+
+function healthSummary({ balance, capacity, expenses, spent, salaryPaise }, allMonths) {
+  const period = allMonths ? "Overall" : "Monthly"
+  const label = balance < 0 ? "deficit" : balance > 0 ? "surplus" : "balance"
+  const status = balance < 0 ? "rule-over" : balance > 0 ? "rule-ok" : ""
   return el(
     "div",
-    { class: "rule-chart" },
-    hasCredit
-      ? el("p", { class: "hint" }, "A group has a negative balance, so the pie is hidden.")
-      : total ? rulePie(slices, total) : null,
-    !hasCredit && (!salaryPaise || over > 0) && total > 0
-      ? el("p", { class: "rule-caption hint" }, `Share of money out · ${formatINR(spent)}`)
-      : null,
-    over > 0
-      ? el("p", { class: "rule-caption rule-excess num" }, `${formatINR(over)} over salary · ${Math.round(spent / salaryPaise * 100)}% used`)
-      : null,
-    ...slices.map((group) => ruleLine(group, salaryPaise, spent, separateTargets)),
-    separateTargets ? salaryComparison(slices, salaryPaise) : null,
+    { class: "health panel num" },
+    el("div", { class: "health-row" },
+      el("strong", {}, `${period} ${label}`),
+      el("strong", { class: status }, formatINR(Math.abs(balance))),
+    ),
+    el("p", { class: "hint" }, `Money out ${formatINR(spent)} · ${percent(spent * 100 / salaryPaise)} used`),
+    el("div", { class: "health-row" },
+      el("strong", {}, "Savings capacity"),
+      el("strong", {}, percent(capacity * 100 / salaryPaise)),
+    ),
+    el("p", { class: "hint" }, `${formatINR(capacity)} before investing · Expenses ${formatINR(expenses)}`),
   )
 }
 
-function salaryComparison(groups, salary) {
-  return el(
-    "table",
-    { class: "salary-comparison num", "aria-label": "Budget targets as a share of salary" },
-    el("thead", {}, el("tr", {}, ...["Share of salary", "Actual", "Target"].map((label) => el("th", { scope: "col" }, label)))),
-    el("tbody", {}, ...groups.map((group) => el(
-      "tr",
-      {},
-      el("th", { scope: "row" }, group.label),
-      el("td", { class: ruleTone(group) }, `${group.pct ?? Math.round(group.paise / salary * 100)}%`),
-      el("td", {}, group.target ? `${group.target}%` : "—"),
-    ))),
-  )
-}
-
-function rulePie(groups, total) {
-  let amount = 0
-  const stops = []
-  const labels = []
-  for (const group of groups) {
-    if (!group.paise) continue
-    const start = amount / total
-    amount += group.paise
-    const end = amount / total
-    stops.push(`var(--${group.key}) ${start * 100}% ${end * 100}%`)
-
-    // Small slices keep their figures in the legend to avoid overlapping labels.
-    const share = group.paise / total
-    if (share < 0.12) continue
-    const angle = (start + end) * Math.PI
-    const radius = share === 1 ? 0 : 31
-    const style = `left:${50 + radius * Math.sin(angle)}%;top:${50 - radius * Math.cos(angle)}%`
-    labels.push(el("span", { style }, `${group.share}%`))
-  }
-  return el("div", {
-    class: "rule-pie",
-    style: `background:conic-gradient(${stops.join(",")})`,
-    "aria-hidden": "true",
-  }, labels)
-}
-
-function ruleDetail(part, salary, spent) {
-  const base = salary || spent
-  const share = part.pct ?? (base > 0 ? Math.round(part.paise / base * 100) : null)
-  const pct = share == null ? "" : `${share}% of ${salary ? "salary" : "money out"}`
+function ruleDetail(part) {
+  const pct = part.pct == null ? "" : `${percent(part.pct)} of salary`
   return [pct, part.target ? `target ${part.target}%` : ""].filter(Boolean).join(" · ")
 }
 
-function ruleLine(part, salary, spent, separateTargets) {
-  const tone = separateTargets ? "" : ruleTone(part)
-  const detail = separateTargets ? "" : ruleDetail(part, salary, spent)
+function ruleLine(part, scale) {
+  const tone = ruleTone(part)
+  const hasShare = part.pct != null
+  const status = tone === "rule-over" ? "Over target"
+    : tone === "rule-short" ? "Below target"
+    : tone === "rule-ok" ? (part.key === "investing" ? "Target met" : "Within target") : ""
   return el(
     "div",
-    { class: "rule-line", style: `--slice:var(--${part.key})` },
-    el("span", {}, part.label, separateTargets
-      ? el("span", { class: "rule-share num" }, ` ${part.share}%`)
-      : null),
-    el("span", { class: `num ${tone}` }, formatINR(part.paise)),
-    detail ? el("p", { class: "rule-meta" }, detail) : null,
+    { class: "rule-line num", style: `--slice:var(--${part.key})` },
+    el("div", { class: "health-row" },
+      el("strong", {}, part.label),
+      el("strong", { class: tone }, hasShare ? percent(part.pct) : formatINR(part.paise)),
+    ),
+    hasShare ? el("div", { class: "allocation-track", "aria-hidden": "true" },
+      el("span", { style: `width:${Math.max(0, part.pct) / scale * 100}%` }),
+      part.target ? el("i", { style: `left:${part.target / scale * 100}%` }) : null,
+    ) : null,
+    el("div", { class: "rule-meta" },
+      el("span", {}, hasShare ? formatINR(part.paise) : ""),
+      part.target ? el("span", {}, status ? `${status} (${part.target}%)` : `Target ${part.target}%`) : null,
+    ),
   )
 }
 
 function ruleTone(part) {
-  if (part.pct == null) return ""
+  if (part.pct == null || !part.target) return ""
   if (part.key === "investing") return part.pct >= part.target ? "rule-ok" : "rule-short"
   return part.pct <= part.target ? "rule-ok" : "rule-over"
 }
@@ -1451,7 +1441,7 @@ function budgetView() {
       heroAmount(spent),
       el("p", { class: "hint" }, transactionCount(count), salaryPaise ? ` · Salary ${formatINR(salaryPaise)}` : null),
     ),
-    ...groups.map((group) => budgetPanel(group, salaryPaise, spent)),
+    ...groups.map((group) => budgetPanel(group)),
   )
 }
 
@@ -1459,13 +1449,13 @@ function transactionCount(count) {
   return `${count} ${count === 1 ? "transaction" : "transactions"}`
 }
 
-function budgetPanel(group, salary, spent) {
+function budgetPanel(group) {
   const count = group.rows.length
   const categories = categoriesOf(group.rows)
   const limits = state.budgetLimits.get(group.key)
   const expanded = Boolean(limits && count)
   const showShares = group.paise > 0 && categories.every((category) => category.paise >= 0)
-  const detail = ruleDetail(group, salary, spent)
+  const detail = ruleDetail(group)
   return el(
     "section",
     { class: "panel budget-panel" },

@@ -137,27 +137,21 @@ export function ruleSplit(rows, salaryPaise) {
     { key: "wants", label: "Wants", target: 20 },
   ].map((part) => {
     const paise = sumPaise(buckets[part.key])
-    const pct = salary > 0 ? Math.round((paise / salary) * 100) : null
+    const pct = salary ? paise * 100 / salary : null
     return { ...part, paise, pct, rows: buckets[part.key] }
   })
-  return { parts, otherPaise: sumPaise(buckets.other), otherRows: buckets.other, salaryPaise: salary }
-}
-
-// A pie represents one whole. Once payments exceed salary, that whole
-// is money out. Keep the salary percentages for the target comparison.
-export function budgetChart(payments, salaryPaise) {
-  const spent = sumPaise(payments)
-  const total = Math.max(salaryPaise, spent)
-  const over = salaryPaise > 0 ? Math.max(0, spent - salaryPaise) : 0
-  const groups = [...payments]
-  if (salaryPaise > spent && salaryPaise > 0) {
-    groups.push({ key: "remaining", label: "Remaining", paise: salaryPaise - spent })
+  const otherPaise = sumPaise(buckets.other)
+  const groups = [...parts]
+  if (buckets.other.length) {
+    groups.push({ key: "other", label: "Other", paise: otherPaise, pct: salary ? otherPaise * 100 / salary : null, rows: buckets.other })
   }
-  const slices = groups.map((group) => ({
-    ...group,
-    share: total > 0 ? Math.round(group.paise / total * 100) : 0,
-  }))
-  return { slices, total, over }
+  const spent = sumPaise(groups)
+  const expenses = spent - sumPaise(buckets.investing)
+  return {
+    parts, groups, otherPaise, otherRows: buckets.other, salaryPaise: salary, spent, expenses,
+    capacity: salary ? salary - expenses : null,
+    balance: salary ? salary - spent : null,
+  }
 }
 
 export function groupByDay(rows) {
