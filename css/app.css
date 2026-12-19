@@ -250,6 +250,14 @@ main {
 }
 .rule-pie span { position: absolute; transform: translate(-50%, -50%); }
 .rule-caption { text-align: center; }
+.rule-excess { margin: 3px 0 18px; font-size: 14px; color: var(--stamp); font-weight: 650; }
+.rule-share { color: var(--muted); font-size: 14px; margin-left: 4px; }
+.salary-comparison { width: 100%; border-collapse: collapse; margin-top: 18px; font-size: 14px; }
+.salary-comparison th, .salary-comparison td { text-align: right; padding: 5px 0; }
+.salary-comparison th:first-child { text-align: left; }
+.salary-comparison thead th { border-top: 1px solid var(--line); padding-top: 12px; color: var(--muted); }
+.salary-comparison tbody th { font-weight: 500; }
+.salary-comparison td:first-of-type { font-weight: 700; }
 .rule-line {
   display: grid;
   grid-template-columns: 10px 1fr auto;

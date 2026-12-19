@@ -1,6 +1,6 @@
 import { parseAmount, parseLedger, diffRows, markNew, mergeByMonth, textFromLaunchHash, withoutMonths } from "./csv.js"
 import { loadLedger, saveLedger, clearLedger, loadFileHandle, saveFileHandle, clearFileHandle } from "./store.js"
-import { summarize, categoriesOf, sumPaise, monthsIn, sortedDesc, groupByDay, ruleSplit } from "./stats.js"
+import { summarize, categoriesOf, sumPaise, monthsIn, sortedDesc, groupByDay, ruleSplit, budgetChart } from "./stats.js"
 import {
   formatINR,
   inrParts,
@@ -1024,7 +1024,7 @@ function salaryEditor(total) {
     { class: "salary" },
     el("div", { class: "salary-list" }, ...state.salaryEdit.map(salaryRow)),
     el("button", { class: "textbtn", "data-act": "add-salary" }, "Add person"),
-    el("p", { class: "salary-total num", id: "salary-total" }, `Total ${formatINR(total)}`),
+    el("p", { class: "salary-total num", id: "salary-total" }, `Total salary ${formatINR(total)}`),
   )
 }
 
@@ -1059,24 +1059,39 @@ function salaryRow(person) {
   )
 }
 
-function ruleChart({ groups: payments, salaryPaise, spent }) {
-  const groups = [...payments]
-  const remaining = salaryPaise - spent
-  if (remaining > 0) groups.push({ key: "remaining", label: "Remaining", paise: remaining })
-
-  const total = Math.max(salaryPaise, spent)
-  const hasCredit = groups.some((group) => group.paise < 0)
-  const moneyOut = !salaryPaise || spent > salaryPaise
+function ruleChart({ groups, salaryPaise, spent }) {
+  const { slices, total, over } = budgetChart(groups, salaryPaise)
+  const hasCredit = slices.some((group) => group.paise < 0)
+  const separateTargets = !hasCredit && over > 0
   return el(
     "div",
     { class: "rule-chart" },
     hasCredit
       ? el("p", { class: "hint" }, "A group has a negative balance, so the pie is hidden.")
-      : total ? rulePie(groups, total) : null,
-    !hasCredit && moneyOut && total
+      : total ? rulePie(slices, total) : null,
+    !hasCredit && (!salaryPaise || over > 0) && total > 0
       ? el("p", { class: "rule-caption hint" }, `Share of money out · ${formatINR(spent)}`)
       : null,
-    ...groups.map((group) => ruleLine(group, salaryPaise, spent)),
+    over > 0
+      ? el("p", { class: "rule-caption rule-excess num" }, `${formatINR(over)} over salary · ${Math.round(spent / salaryPaise * 100)}% used`)
+      : null,
+    ...slices.map((group) => ruleLine(group, salaryPaise, spent, separateTargets)),
+    separateTargets ? salaryComparison(slices, salaryPaise) : null,
+  )
+}
+
+function salaryComparison(groups, salary) {
+  return el(
+    "table",
+    { class: "salary-comparison num", "aria-label": "Budget targets as a share of salary" },
+    el("thead", {}, el("tr", {}, ...["Share of salary", "Actual", "Target"].map((label) => el("th", { scope: "col" }, label)))),
+    el("tbody", {}, ...groups.map((group) => el(
+      "tr",
+      {},
+      el("th", { scope: "row" }, group.label),
+      el("td", { class: ruleTone(group) }, `${group.pct ?? Math.round(group.paise / salary * 100)}%`),
+      el("td", {}, group.target ? `${group.target}%` : "—"),
+    ))),
   )
 }
 
@@ -1097,7 +1112,7 @@ function rulePie(groups, total) {
     const angle = (start + end) * Math.PI
     const radius = share === 1 ? 0 : 31
     const style = `left:${50 + radius * Math.sin(angle)}%;top:${50 - radius * Math.cos(angle)}%`
-    labels.push(el("span", { style }, `${Math.round(share * 100)}%`))
+    labels.push(el("span", { style }, `${group.share}%`))
   }
   return el("div", {
     class: "rule-pie",
@@ -1113,13 +1128,15 @@ function ruleDetail(part, salary, spent) {
   return [pct, part.target ? `target ${part.target}%` : ""].filter(Boolean).join(" · ")
 }
 
-function ruleLine(part, salary, spent) {
-  const tone = ruleTone(part)
-  const detail = ruleDetail(part, salary, spent)
+function ruleLine(part, salary, spent, separateTargets) {
+  const tone = separateTargets ? "" : ruleTone(part)
+  const detail = separateTargets ? "" : ruleDetail(part, salary, spent)
   return el(
     "div",
     { class: "rule-line", style: `--slice:var(--${part.key})` },
-    el("span", {}, part.label),
+    el("span", {}, part.label, separateTargets
+      ? el("span", { class: "rule-share num" }, ` ${part.share}%`)
+      : null),
     el("span", { class: `num ${tone}` }, formatINR(part.paise)),
     detail ? el("p", { class: "rule-meta" }, detail) : null,
   )

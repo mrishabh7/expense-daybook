@@ -3,7 +3,7 @@ import test from "node:test"
 import { diffRows, markNew, mergeByMonth, parseAmount, parseDate, parseLedger, textFromLaunchHash, withoutMonths } from "../js/csv.js"
 import { formatDay, formatINR } from "../js/format.js"
 import { sampleCsv } from "../js/sample.js"
-import { bucketFor, categoriesOf, daySpan, monthsIn, ruleSplit, summarize } from "../js/stats.js"
+import { budgetChart, bucketFor, categoriesOf, daySpan, monthsIn, ruleSplit, summarize } from "../js/stats.js"
 
 test("dates are day, then month", () => {
   assert.equal(parseDate("01-12-2026"), "2026-12-01")
@@ -273,4 +273,31 @@ test("budget subcategories reconcile to each group across banks and refunds", ()
   groups.forEach((cats, i) => {
     assert.equal(cats.reduce((sum, c) => sum + c.paise, 0), parts[i].paise)
   })
+})
+
+test("money out above salary uses one pie denominator and separate salary targets", () => {
+  const { parts } = ruleSplit([
+    { category: "Rent", paise: 5500 },
+    { category: "Investments", paise: 4000 },
+    { category: "Shopping", paise: 1500 },
+  ], 10000)
+  const { slices, total, over } = budgetChart(parts, 10000)
+  assert.equal(total, 11000)
+  assert.equal(over, 1000)
+  assert.deepEqual(slices.map((s) => s.share), [50, 36, 14])
+  assert.deepEqual(slices.map((s) => s.pct), [55, 40, 15])
+  assert.deepEqual(slices.map((s) => s.target), [50, 30, 20])
+})
+
+test("the pie includes remaining salary only when there is a positive balance", () => {
+  const payments = [{ key: "needs", paise: 5000 }, { key: "other", paise: 1000 }]
+  const under = budgetChart(payments, 10000)
+  assert.deepEqual(under.slices.map((s) => [s.key, s.share]), [["needs", 50], ["other", 10], ["remaining", 40]])
+  for (const salary of [6000, 0]) {
+    const { slices, total, over } = budgetChart(payments, salary)
+    assert.equal(total, 6000)
+    assert.equal(over, 0)
+    assert.deepEqual(slices.map((s) => s.share), [83, 17])
+  }
+  assert.equal(budgetChart([], 0).total, 0)
 })
