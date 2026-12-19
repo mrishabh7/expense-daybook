@@ -1,6 +1,6 @@
 import { parseAmount, parseLedger, diffRows, markNew, mergeByMonth, textFromLaunchHash, withoutMonths } from "./csv.js"
 import { loadLedger, saveLedger, clearLedger, loadFileHandle, saveFileHandle, clearFileHandle } from "./store.js"
-import { summarize, categoriesOf, monthsIn, sortedDesc, groupByDay, ruleSplit } from "./stats.js"
+import { summarize, categoriesOf, monthsIn, sortedDesc, groupByDay, ruleSplit, investmentPlan } from "./stats.js"
 import {
   formatINR,
   inrParts,
@@ -971,13 +971,6 @@ function monthSalaryPaise(month) {
   return peoplePaise(carriedPeople(month))
 }
 
-function viewSalaryPaise() {
-  if (state.month !== "all") return peoplePaise(state.salaryEdit)
-  const salaries = monthsIn(state.ledger.rows).map(monthSalaryPaise)
-  if (salaries.some((amount) => amount <= 0)) return 0
-  return salaries.reduce((total, amount) => total + amount, 0)
-}
-
 function home() {
   const sum = summarize(state.ledger.rows, state.month, state.mode)
   const anyInvested = state.ledger.rows.some((row) => row.invested)
@@ -1007,7 +1000,14 @@ function home() {
 
 function currentBudget() {
   const rows = state.ledger.rows.filter((row) => inPeriod(row, "all"))
-  return ruleSplit(rows, viewSalaryPaise())
+  const salaries = state.month === "all"
+    ? new Map(monthsIn(rows).map((month) => [month, monthSalaryPaise(month)]))
+    : new Map([[state.month, peoplePaise(state.salaryEdit)]])
+  const amounts = [...salaries.values()]
+  const salary = amounts.every((amount) => amount > 0) ? amounts.reduce((sum, amount) => sum + amount, 0) : 0
+  const rule = ruleSplit(rows, salary)
+  const investing = rule.parts.find((part) => part.key === "investing")
+  return { ...rule, investing, plan: investmentPlan(investing, salaries) }
 }
 
 function ruleBlock() {
@@ -1015,7 +1015,8 @@ function ruleBlock() {
   const salary = rule.salaryPaise
   const allMonths = state.month === "all"
   const editing = !allMonths && (state.editingSalary || !salary)
-  const scale = Math.max(100, ...rule.groups.map((group) => group.pct ?? 0))
+  const groups = [rule.investing, ...rule.groups.filter((group) => group.key !== "investing")]
+  const scale = Math.max(100, ...groups.map((group) => group.pct ?? 0))
   return el(
     "section",
     { class: "section rule rule-chart" },
@@ -1030,11 +1031,11 @@ function ruleBlock() {
       ? el("p", { class: "salary-total num", id: "salary-total" }, formatINR(salary))
       : el("p", { class: "hint" }, allMonths
           ? "Add salary for each month to compare the full period."
-          : "Enter your take-home salary to see your balance and progress toward targets."),
+          : "Enter your take-home salary to set aside at least 30% for investing."),
     salary ? healthSummary(rule, allMonths) : null,
     el("div", { class: "allocation" },
       el("h2", {}, salary ? "Share of salary" : "Budget targets"),
-      ...rule.groups.map((group) => ruleLine(group, scale)),
+      ...groups.map((group) => ruleLine(group, scale)),
     ),
   )
 }
@@ -1080,40 +1081,53 @@ function salaryRow(person) {
 }
 
 function percent(value) {
-  return `${Number(value.toFixed(2))}%`
+  return `${value.toLocaleString("en-IN", { maximumFractionDigits: 2 })}%`
 }
 
-function healthSummary({ balance, capacity, expenses, spent, salaryPaise }, allMonths) {
-  const period = allMonths ? "Overall" : "Monthly"
-  const label = balance < 0 ? "deficit" : balance > 0 ? "surplus" : "balance"
-  const status = balance < 0 ? "rule-over" : balance > 0 ? "rule-ok" : ""
+function healthSummary({ investing, plan, expenses, balance }, allMonths) {
+  const { minimum, reserved, met, months, spendingBudget } = plan
+  const remaining = spendingBudget - expenses
+  const status = reserved ? "rule-short" : "rule-ok"
+  const result = allMonths ? `Goal met in ${met} of ${months} months`
+    : reserved ? "Still to invest" : "Investment goal met"
+  const progress = reserved ? `${formatINR(reserved)} short in months below goal`
+    : investing.paise > minimum ? `${formatINR(investing.paise - minimum)} above minimum` : "Minimum reached"
   return el(
     "div",
     { class: "health panel num" },
     el("div", { class: "health-row" },
-      el("strong", {}, `${period} ${label}`),
-      el("strong", { class: status }, formatINR(Math.abs(balance))),
+      el("strong", {}, result),
+      el("strong", { class: ruleTone(investing) }, reserved && !allMonths ? formatINR(reserved) : percent(investing.pct)),
     ),
-    el("p", { class: "hint" }, `Money out ${formatINR(spent)} · ${percent(spent * 100 / salaryPaise)} used`),
+    el("p", { class: "hint" }, `${formatINR(investing.paise)} invested · ${investing.target}% minimum ${formatINR(minimum)}`),
+    !reserved || allMonths ? el("p", { class: `hint ${status}` }, progress) : null,
     el("div", { class: "health-row" },
-      el("strong", {}, "Savings capacity"),
-      el("strong", {}, percent(capacity * 100 / salaryPaise)),
+      el("strong", {}, "Spending budget"),
+      el("strong", {}, formatINR(spendingBudget)),
     ),
-    el("p", { class: "hint" }, `${formatINR(capacity)} before investing · Expenses ${formatINR(expenses)}`),
+    el("p", { class: "hint" }, reserved
+      ? `After reserving ${formatINR(reserved)} for investing`
+      : "After investments"),
+    el("div", { class: "spending-row" }, el("span", {}, "Expenses"), el("span", {}, formatINR(expenses))),
+    el("div", { class: "spending-row" },
+      el("strong", {}, remaining < 0 ? "Over budget" : "Left to spend"),
+      el("strong", { class: remaining < 0 ? "rule-over" : "rule-ok" }, formatINR(Math.abs(remaining))),
+    ),
+    reserved ? el("p", { class: "hint" }, `Actual balance ${formatINR(balance)}`) : null,
   )
 }
 
 function ruleDetail(part) {
   const pct = part.pct == null ? "" : `${percent(part.pct)} of salary`
-  return [pct, part.target ? `target ${part.target}%` : ""].filter(Boolean).join(" · ")
+  const goal = part.key === "investing" ? "minimum" : "limit"
+  return [pct, part.target ? `${part.target}% ${goal}` : ""].filter(Boolean).join(" · ")
 }
 
 function ruleLine(part, scale) {
+  const investing = part.key === "investing"
   const tone = ruleTone(part)
   const hasShare = part.pct != null
-  const status = tone === "rule-over" ? "Over target"
-    : tone === "rule-short" ? "Below target"
-    : tone === "rule-ok" ? (part.key === "investing" ? "Target met" : "Within target") : ""
+  const benchmark = investing ? "minimum" : "limit"
   return el(
     "div",
     { class: "rule-line num", style: `--slice:var(--${part.key})` },
@@ -1127,7 +1141,7 @@ function ruleLine(part, scale) {
     ) : null,
     el("div", { class: "rule-meta" },
       el("span", {}, hasShare ? formatINR(part.paise) : ""),
-      part.target ? el("span", {}, status ? `${status} (${part.target}%)` : `Target ${part.target}%`) : null,
+      part.target ? el("span", {}, `${part.target}% ${benchmark}`) : null,
     ),
   )
 }
